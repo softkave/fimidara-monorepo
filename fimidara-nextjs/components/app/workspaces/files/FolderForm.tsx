@@ -151,34 +151,42 @@ export default function FolderForm(props: FolderFormProps) {
         workspaceRootname
       );
 
-      try {
-        const result = await uploadWorkspaceFile({
-          filepath,
-          // fileId: input.resourceId,
-          data: input.file,
-          size: input.file.size,
-          description: input.description || undefined,
-          mimetype: input.mimetype,
-          encoding: input.encoding,
-          clientMultipartId: input.file.name,
-          afterPart: progressHandlerHook.getProgressHandler({
-            identifier: filepath,
-            totalSize: input.file.size,
-          }),
-        });
+      const runUpload = async () => {
+        progressHandlerHook.resetForRetry(filepath, input.file!.size);
+        try {
+          const result = await uploadWorkspaceFile({
+            filepath,
+            // fileId: input.resourceId,
+            data: input.file!,
+            size: input.file!.size,
+            description: input.description || undefined,
+            mimetype: input.mimetype,
+            encoding: input.encoding,
+            clientMultipartId: input.file!.name,
+            afterPart: progressHandlerHook.getProgressHandler({
+              identifier: filepath,
+              totalSize: input.file!.size,
+            }),
+            resume: true,
+            firePartEventsForResumedParts: true,
+          });
 
-        progressHandlerHook.markComplete(filepath, {
-          fileId: result.file.resourceId,
-          workspaceId,
-          totalSize: input.file.size,
-        });
-        form.setValue(`files.${index}.resourceId`, result.file.resourceId);
-        toast({ title: "File uploaded" });
-        return result;
-      } catch (e) {
-        progressHandlerHook.setOpError(filepath, e);
-        throw e;
-      }
+          progressHandlerHook.markComplete(filepath, {
+            fileId: result.file.resourceId,
+            workspaceId,
+            totalSize: input.file!.size,
+          });
+          form.setValue(`files.${index}.resourceId`, result.file.resourceId);
+          toast({ title: "File uploaded" });
+          return result;
+        } catch (e) {
+          progressHandlerHook.setOpError(filepath, e);
+          throw e;
+        }
+      };
+
+      progressHandlerHook.registerRetry(filepath, runUpload);
+      return await runUpload();
     }
   };
 

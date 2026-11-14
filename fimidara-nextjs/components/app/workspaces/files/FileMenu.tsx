@@ -33,6 +33,8 @@ enum MenuKeys {
   GrantPermission = "grant-permission",
   DownloadFile = "download",
   ImageTransform = "image-transform",
+  CopyFileId = "copy-file-id",
+  CopyFilePath = "copy-file-path",
 }
 
 const FileMenu: FC<FileMenuProps> = (props) => {
@@ -55,6 +57,7 @@ const FileMenu: FC<FileMenuProps> = (props) => {
     },
   });
   const filename = stringifyFimidaraFilename(file);
+  const filepath = stringifyFimidaraFilepath(file, workspaceRootname);
   const downloadHook = useDownloadFile(file.resourceId, filename);
 
   const deleteModalHook = useDeleteModal({
@@ -62,7 +65,7 @@ const FileMenu: FC<FileMenuProps> = (props) => {
     description: `Are you sure you want to delete file "${file.name}"?`,
     onDelete: async () => {
       await deleteHook.runAsync({
-        filepath: stringifyFimidaraFilepath(file, workspaceRootname),
+        filepath,
       });
     },
   });
@@ -85,6 +88,12 @@ const FileMenu: FC<FileMenuProps> = (props) => {
       router.push(
         kAppWorkspacePaths.fileImageTransform(file.workspaceId, file.resourceId)
       );
+    } else if (key === MenuKeys.CopyFileId) {
+      void navigator.clipboard.writeText(file.resourceId);
+      toast({ title: "Copied file ID" });
+    } else if (key === MenuKeys.CopyFilePath) {
+      void navigator.clipboard.writeText(filepath);
+      toast({ title: "Copied file path" });
     }
   };
 
@@ -110,6 +119,14 @@ const FileMenu: FC<FileMenuProps> = (props) => {
           },
         ]
       : []),
+    {
+      key: MenuKeys.CopyFileId,
+      label: "Copy File ID",
+    },
+    {
+      key: MenuKeys.CopyFilePath,
+      label: "Copy File Path",
+    },
     {
       key: MenuKeys.DeleteItem,
       label: "Delete File",

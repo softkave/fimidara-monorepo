@@ -3,6 +3,7 @@
 import ItemList from "@/components/utils/list/ItemList";
 import ThumbnailContent from "@/components/utils/page/ThumbnailContent";
 import { kAppWorkspacePaths } from "@/lib/definitions/paths/workspace.ts";
+import { formatDateTime } from "@/lib/utils/dateFns";
 import { File } from "fimidara";
 import { noop } from "lodash-es";
 import { FileIcon } from "lucide-react";
@@ -38,6 +39,9 @@ const AppFileList: FC<IAppFileListProps> = (props) => {
               >
                 {item.name + extension}
               </Link>
+              <span className="text-secondary text-sm">
+                Uploaded {formatDateTime(item.createdAt)}
+              </span>
               {item.description && (
                 <span className="text-secondary break-words">
                   {item.description}

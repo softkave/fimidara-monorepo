@@ -23,12 +23,27 @@ export interface ITransferProgress {
   doneMs?: number;
 }
 
+export type TransferRetryFn = () => Promise<unknown>;
+
+/** Kept outside the immer kv store so retry closures stay mutable/callable. */
+const transferRetryFns = new Map<string, TransferRetryFn>();
+
 export function isTransferInProgress(value: ITransferProgress | undefined) {
   if (!value) {
     return false;
   }
 
   return value.status === "uploading";
+}
+
+export function clearTransferProgressEntry(identifier: string) {
+  useKvStore
+    .getState()
+    .remove([
+      KeyValueDynamicKeys.getTransferProgress(identifier),
+      KeyValueDynamicKeys.getOpError(identifier),
+    ]);
+  transferRetryFns.delete(identifier);
 }
 
 export function useTransferProgressHandler(inputIdentifiers: string[] = []) {
@@ -189,13 +204,41 @@ export function useTransferProgressHandler(inputIdentifiers: string[] = []) {
       );
   }, []);
 
+  const resetForRetry = React.useCallback(
+    (identifier: string, totalSize?: number) => {
+      const existing = useKvStore
+        .getState()
+        .get<ITransferProgress>(
+          KeyValueDynamicKeys.getTransferProgress(identifier)
+        );
+
+      useKvStore
+        .getState()
+        .remove(KeyValueDynamicKeys.getOpError(identifier));
+      useKvStore.getState().set(KeyValueDynamicKeys.getTransferProgress(identifier), {
+        completedParts: 0,
+        estimatedNumParts: 0,
+        totalSize: totalSize ?? existing?.totalSize ?? 0,
+        startMs: Date.now(),
+        sizeCompleted: 0,
+        percentComplete: 0,
+        status: "uploading" as const,
+        workspaceId: existing?.workspaceId,
+      });
+      setIdentifiers((ids) => uniq(ids.concat(identifier)));
+    },
+    []
+  );
+
+  const registerRetry = React.useCallback(
+    (identifier: string, retry: TransferRetryFn) => {
+      transferRetryFns.set(identifier, retry);
+    },
+    []
+  );
+
   const clearProgress = React.useCallback((identifier: string) => {
-    useKvStore
-      .getState()
-      .remove([
-        KeyValueDynamicKeys.getTransferProgress(identifier),
-        KeyValueDynamicKeys.getOpError(identifier),
-      ]);
+    clearTransferProgressEntry(identifier);
     setIdentifiers((ids) => ids.filter((id) => id !== identifier));
   }, []);
 
@@ -207,6 +250,8 @@ export function useTransferProgressHandler(inputIdentifiers: string[] = []) {
     mergeProgress,
     markComplete,
     clearProgress,
+    resetForRetry,
+    registerRetry,
   };
 }
 
@@ -225,6 +270,8 @@ export function useTransferProgress(identifier?: string, progressKey?: string) {
       ? state.get<unknown>(KeyValueDynamicKeys.getOpError(identifier))
       : undefined;
   });
+  // Re-read when progress/error identity changes so retry appears after register.
+  const retry = identifier ? transferRetryFns.get(identifier) : undefined;
 
-  return { progress, error };
+  return { progress, error, retry };
 }

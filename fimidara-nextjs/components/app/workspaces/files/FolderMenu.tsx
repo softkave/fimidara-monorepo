@@ -7,9 +7,8 @@ import {
 } from "@/components/ui/dropdown-items.tsx";
 import { errorMessageNotificatition } from "@/components/utils/errorHandling";
 import { useToast } from "@/hooks/use-toast.ts";
-import { addRootnameToPath, folderConstants } from "@/lib/definitions/folder";
 import { useWorkspaceFolderDeleteMutationHook } from "@/lib/hooks/mutationHooks";
-import { Folder } from "fimidara";
+import { Folder, stringifyFimidaraFolderpath } from "fimidara";
 import { Ellipsis } from "lucide-react";
 import React from "react";
 import useTargetGrantPermissionModal from "../../../hooks/useTargetGrantPermissionModal";
@@ -24,11 +23,14 @@ enum MenuKeys {
   DeleteItem = "delete-item",
   UpdateItem = "update-item",
   GrantPermission = "grant-permission",
+  CopyFolderId = "copy-folder-id",
+  CopyFolderPath = "copy-folder-path",
 }
 
 const FolderMenu: React.FC<FolderMenuProps> = (props) => {
   const { folder, workspaceRootname, onScheduleDeleteSuccess } = props;
   const { toast } = useToast();
+  const folderpath = stringifyFimidaraFolderpath(folder, workspaceRootname);
   const permissionsHook = useTargetGrantPermissionModal({
     workspaceId: folder.workspaceId,
     targetId: folder.resourceId,
@@ -51,10 +53,7 @@ const FolderMenu: React.FC<FolderMenuProps> = (props) => {
     onDelete: async () => {
       await deleteHook.runAsync({
         folderId: folder.resourceId,
-        folderpath: addRootnameToPath(
-          folder.namepath.join(folderConstants.nameSeparator),
-          workspaceRootname
-        ),
+        folderpath,
       });
     },
   });
@@ -71,6 +70,12 @@ const FolderMenu: React.FC<FolderMenuProps> = (props) => {
       permissionsHook.toggle();
     } else if (key === MenuKeys.UpdateItem) {
       formHook.setFormOpen(folder);
+    } else if (key === MenuKeys.CopyFolderId) {
+      void navigator.clipboard.writeText(folder.resourceId);
+      toast({ title: "Copied folder ID" });
+    } else if (key === MenuKeys.CopyFolderPath) {
+      void navigator.clipboard.writeText(folderpath);
+      toast({ title: "Copied folder path" });
     }
   };
 
@@ -82,6 +87,14 @@ const FolderMenu: React.FC<FolderMenuProps> = (props) => {
     {
       key: MenuKeys.GrantPermission,
       label: "Permissions",
+    },
+    {
+      key: MenuKeys.CopyFolderId,
+      label: "Copy Folder ID",
+    },
+    {
+      key: MenuKeys.CopyFolderPath,
+      label: "Copy Folder Path",
     },
     {
       key: MenuKeys.DeleteItem,

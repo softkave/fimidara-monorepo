@@ -2,14 +2,18 @@
 
 import { Progress } from "../ui/progress.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { KeyValueDynamicKeys, useKvStore } from "@/lib/hooks/kvStore.ts";
-import { useTransferProgress } from "@/lib/hooks/useTransferProgress";
+import { KeyValueDynamicKeys } from "@/lib/hooks/kvStore.ts";
+import {
+  clearTransferProgressEntry,
+  useTransferProgress,
+} from "@/lib/hooks/useTransferProgress";
 import { kAppWorkspacePaths } from "@/lib/definitions/paths/workspace.ts";
 import { add, formatDistanceToNow } from "date-fns";
 import { identity, uniqBy } from "lodash-es";
-import { CheckCircle2, Dot, X } from "lucide-react";
+import { CheckCircle2, Dot, RotateCcw, X } from "lucide-react";
 import Link from "next/link";
 import pb from "pretty-bytes";
+import { useState } from "react";
 import FormError from "./form/FormError";
 import ItemList from "./list/ItemList";
 
@@ -29,12 +33,14 @@ export function TransferProgress(props: ITransferProgressProps) {
   const { identifier, progressKey, onDismiss } = props;
   const progressHook = useTransferProgress(identifier, progressKey);
   const progress = progressHook.progress;
+  const [retrying, setRetrying] = useState(false);
 
   if (!progress && !progressHook.error) {
     return null;
   }
 
   const isComplete = progress?.status === "complete";
+  const isFailed = Boolean(progressHook.error) || progress?.status === "error";
   const elapsedMs = progress?.startMs ? Date.now() - progress.startMs : 0;
   const elapsedSeconds = elapsedMs ? elapsedMs / 1000 : 0;
   const loaded = progress?.sizeCompleted ?? 0;
@@ -55,12 +61,21 @@ export function TransferProgress(props: ITransferProgressProps) {
       onDismiss(identifier);
       return;
     }
-    useKvStore
-      .getState()
-      .remove([
-        KeyValueDynamicKeys.getTransferProgress(identifier),
-        KeyValueDynamicKeys.getOpError(identifier),
-      ]);
+    clearTransferProgressEntry(identifier);
+  };
+
+  const handleRetry = async () => {
+    if (!progressHook.retry || retrying) {
+      return;
+    }
+    setRetrying(true);
+    try {
+      await progressHook.retry();
+    } catch {
+      // Error is already recorded via setOpError in the upload path.
+    } finally {
+      setRetrying(false);
+    }
   };
 
   if (isComplete) {
@@ -106,7 +121,35 @@ export function TransferProgress(props: ITransferProgressProps) {
 
   return (
     <div className="space-y-1">
-      <span className="text-secondary break-words">{identifier}</span>
+      <div className="flex items-start justify-between gap-2">
+        <span className="text-secondary break-words min-w-0">{identifier}</span>
+        {isFailed ? (
+          <div className="flex shrink-0 items-center gap-1">
+            {progressHook.retry ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                title="Retry upload"
+                loading={retrying}
+                onClick={handleRetry}
+              >
+                {retrying ? null : <RotateCcw className="h-3.5 w-3.5" />}
+                Retry
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              title="Dismiss"
+              onClick={dismiss}
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+        ) : null}
+      </div>
       <Progress value={percent} />
       <div className="space-x-2">
         <span className="text-secondary">
