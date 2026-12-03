@@ -296,6 +296,63 @@ describe('imageDerivativeCache', () => {
     ).imageDerivativeCacheDir = previous;
   });
 
+  test('cancels a shared transform after its last client disconnects', async () => {
+    const previous = kIjxUtils.suppliedConfig().imageDerivativeCacheDir;
+    (
+      kIjxUtils.suppliedConfig() as {imageDerivativeCacheDir?: string}
+    ).imageDerivativeCacheDir = cacheDir;
+    const transform = buildCanonicalTransformParams({
+      imageFormat: 'png',
+      file: {mimetype: 'image/png', ext: 'png'},
+    });
+    let transformSignal: AbortSignal | undefined;
+    const loadOriginal = (signal?: AbortSignal) => {
+      transformSignal = signal;
+      return new Promise<Readable>((_resolve, reject) => {
+        signal?.addEventListener(
+          'abort',
+          () => reject(signal.reason ?? new Error('Aborted')),
+          {once: true}
+        );
+      });
+    };
+    const firstController = new AbortController();
+    const secondController = new AbortController();
+    const params = {
+      fileId: 'file_test_abort_shared_transform',
+      lastUpdatedAt: 1,
+      transform,
+      loadOriginal,
+    };
+
+    try {
+      const first = getOrCreateImageDerivative({
+        ...params,
+        signal: firstController.signal,
+      });
+      while (!transformSignal) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      const second = getOrCreateImageDerivative({
+        ...params,
+        signal: secondController.signal,
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      firstController.abort(new Error('First client disconnected'));
+      await expect(first).rejects.toThrow('First client disconnected');
+      expect(transformSignal.aborted).toBe(false);
+
+      secondController.abort(new Error('Second client disconnected'));
+      await expect(second).rejects.toThrow('Second client disconnected');
+      expect(transformSignal.aborted).toBe(true);
+    } finally {
+      (
+        kIjxUtils.suppliedConfig() as {imageDerivativeCacheDir?: string}
+      ).imageDerivativeCacheDir = previous;
+    }
+  });
+
   test('different lastUpdatedAt uses a different cache path and reloads', async () => {
     const previous = kIjxUtils.suppliedConfig().imageDerivativeCacheDir;
     (
