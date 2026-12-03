@@ -273,7 +273,7 @@ function bagAddFolderOutput(
       }
     }
 
-    if (inputAtIndex.item.throwIfFolderExists && !isNew) {
+    if (!error && inputAtIndex.item.throwIfFolderExists && !isNew) {
       error = kReuseableErrors.folder.exists();
     }
 
