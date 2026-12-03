@@ -60,12 +60,27 @@ export type ReadPersistedFileResult = {
   ranges?: Range[];
 };
 
+function stopStreamsOnAbort(streams: Readable[], signal?: AbortSignal) {
+  if (!signal) return;
+  for (const stream of streams) {
+    const abort = () => stream.destroy(new Error('Client disconnected'));
+    if (signal.aborted) abort();
+    else {
+      signal.addEventListener('abort', abort, {once: true});
+      stream.once('close', () => signal.removeEventListener('abort', abort));
+    }
+  }
+}
+
 /** Read file bytes from the first viable backend (full file or ranges). */
 export async function readPersistedFile(
   file: File,
-  ranges?: Range[]
+  ranges?: Range[],
+  signal?: AbortSignal
 ): Promise<ReadPersistedFileResult> {
+  signal?.throwIfAborted();
   const viableBackends = await getViableBackends(file);
+  signal?.throwIfAborted();
 
   if (viableBackends.length === 0) {
     return {
@@ -86,6 +101,7 @@ export async function readPersistedFile(
         workspaceId: file.workspaceId,
         fileId: entry.forId,
         mount,
+        signal,
       } satisfies Partial<FilePersistenceGetFileParams>;
 
       if (ranges && ranges.length > 0) {
@@ -96,6 +112,10 @@ export async function readPersistedFile(
             rangeStart: range.start,
             rangeEnd: range.end,
           });
+          if (signal?.aborted) {
+            persistedFile?.body?.destroy();
+            throw signal.reason;
+          }
 
           if (persistedFile?.body) {
             streams.push(persistedFile.body);
@@ -103,6 +123,7 @@ export async function readPersistedFile(
         }
 
         if (streams.length > 0) {
+          stopStreamsOnAbort(streams, signal);
           return {
             streams,
             size: file.size,
@@ -111,8 +132,13 @@ export async function readPersistedFile(
         }
       } else {
         const persistedFile = await backend.readFile(readFileParams);
+        if (signal?.aborted) {
+          persistedFile?.body?.destroy();
+          throw signal.reason;
+        }
 
         if (persistedFile?.body) {
+          stopStreamsOnAbort([persistedFile.body], signal);
           return {
             streams: [persistedFile.body],
             size: persistedFile.size,
@@ -120,6 +146,7 @@ export async function readPersistedFile(
         }
       }
     } catch (error) {
+      if (signal?.aborted) throw signal.reason ?? error;
       kIjxUtils.logger().error({
         message: 'Error reading persisted file',
         reason: error,

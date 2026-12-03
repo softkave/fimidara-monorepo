@@ -29,7 +29,13 @@ export type ImageDerivativeResult = {
   format: ImageFormatEnum;
 };
 
-const inflight = new Map<string, Promise<void>>();
+type InflightDerivative = {
+  promise: Promise<void>;
+  controller: AbortController;
+  consumers: number;
+};
+
+const inflight = new Map<string, InflightDerivative>();
 const lastTouchMs = new Map<string, number>();
 
 export function getImageDerivativeCachePath(params: {
@@ -97,18 +103,22 @@ async function writeDerivativeFromOriginal(params: {
   cachePath: string;
   transform: CanonicalImageTransformParams;
   imageResize?: ImageResizeParams;
-  loadOriginal: () => Promise<Readable | Buffer>;
+  loadOriginal: (signal?: AbortSignal) => Promise<Readable | Buffer>;
+  signal?: AbortSignal;
 }): Promise<void> {
   await mkdir(path.dirname(params.cachePath), {recursive: true});
   const tmpPath = tmpSiblingPath(params.cachePath);
 
   try {
-    const original = await params.loadOriginal();
+    params.signal?.throwIfAborted();
+    const original = await params.loadOriginal(params.signal);
+    params.signal?.throwIfAborted();
     await transformImageToFile({
       input: original,
       imageResize: params.imageResize,
       format: params.transform.format,
       outputPath: tmpPath,
+      signal: params.signal,
     });
     await rename(tmpPath, params.cachePath);
   } catch (error) {
@@ -125,51 +135,70 @@ async function ensureDerivative(params: {
   cachePath: string;
   transform: CanonicalImageTransformParams;
   imageResize?: ImageResizeParams;
-  loadOriginal: () => Promise<Readable | Buffer>;
+  loadOriginal: (signal?: AbortSignal) => Promise<Readable | Buffer>;
+  signal?: AbortSignal;
 }): Promise<void> {
   const cacheKey = params.cachePath;
-  const existingInflight = inflight.get(cacheKey);
-  if (existingInflight) {
-    return existingInflight;
-  }
-
-  const work = (async (): Promise<void> => {
-    const lockPath = `${params.cachePath}.lock`;
-    try {
-      await withFileLock({
-        lockPath,
-        timeoutMs: kFileConstants.getImageDerivativeLockTimeoutMs(),
-        fn: async () => {
-          if (await pathExists(params.cachePath)) {
-            return;
-          }
-
-          await writeDerivativeFromOriginal(params);
-        },
-      });
-    } catch (error) {
-      // Lock timeout / contention: still try to materialize on disk so waiters
-      // can stream the same file (rename is atomic; last writer wins).
-      if (await pathExists(params.cachePath)) {
-        return;
+  params.signal?.throwIfAborted();
+  let entry = inflight.get(cacheKey);
+  if (entry?.controller.signal.aborted) entry = undefined;
+  if (!entry) {
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const work = (async (): Promise<void> => {
+      const lockPath = `${params.cachePath}.lock`;
+      try {
+        await withFileLock({
+          lockPath,
+          timeoutMs: kFileConstants.getImageDerivativeLockTimeoutMs(),
+          fn: async () => {
+            signal.throwIfAborted();
+            if (await pathExists(params.cachePath)) return;
+            await writeDerivativeFromOriginal({...params, signal});
+          },
+        });
+      } catch (error) {
+        if (signal.aborted) throw signal.reason ?? error;
+        if (await pathExists(params.cachePath)) return;
+        kIjxUtils.logger().error({
+          message: 'Image derivative lock failed; transforming without lock',
+          reason: error,
+          cachePath: params.cachePath,
+        });
+        await writeDerivativeFromOriginal({...params, signal});
       }
-
-      kIjxUtils.logger().error({
-        message: 'Image derivative lock failed; transforming without lock',
-        reason: error,
-        cachePath: params.cachePath,
-      });
-
-      await writeDerivativeFromOriginal(params);
-    }
-  })();
-
-  inflight.set(cacheKey, work);
-  try {
-    await work;
-  } finally {
-    inflight.delete(cacheKey);
+    })();
+    entry = {promise: work, controller, consumers: 0};
+    inflight.set(cacheKey, entry);
+    void work.finally(() => {
+      if (inflight.get(cacheKey) === entry) inflight.delete(cacheKey);
+    }).catch(() => undefined);
   }
+
+  const current = entry;
+  current.consumers += 1;
+  await new Promise<void>((resolve, reject) => {
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      params.signal?.removeEventListener('abort', onAbort);
+      current.consumers -= 1;
+      if (current.consumers === 0 && inflight.get(cacheKey) === current) {
+        current.controller.abort(new Error('No image transformation consumers remain'));
+      }
+    };
+    const onAbort = () => {
+      release();
+      reject(params.signal?.reason ?? new Error('Client disconnected'));
+    };
+    params.signal?.addEventListener('abort', onAbort, {once: true});
+    current.promise.then(
+      () => { release(); resolve(); },
+      error => { release(); reject(error); }
+    );
+    if (params.signal?.aborted) onAbort();
+  });
 }
 
 /**
@@ -181,8 +210,10 @@ export async function getOrCreateImageDerivative(params: {
   lastUpdatedAt: number;
   transform: CanonicalImageTransformParams;
   imageResize?: ImageResizeParams;
-  loadOriginal: () => Promise<Readable | Buffer>;
+  loadOriginal: (signal?: AbortSignal) => Promise<Readable | Buffer>;
+  signal?: AbortSignal;
 }): Promise<ImageDerivativeResult> {
+  params.signal?.throwIfAborted();
   const cachePath = getImageDerivativeCachePath(params);
 
   const cached = await openCachedDerivativeStream(cachePath);
@@ -195,6 +226,7 @@ export async function getOrCreateImageDerivative(params: {
     transform: params.transform,
     imageResize: params.imageResize,
     loadOriginal: params.loadOriginal,
+    signal: params.signal,
   });
 
   const fromDisk = await openCachedDerivativeStream(cachePath);
@@ -209,6 +241,7 @@ export async function getOrCreateImageDerivative(params: {
     transform: params.transform,
     imageResize: params.imageResize,
     loadOriginal: params.loadOriginal,
+    signal: params.signal,
   });
 
   const rebuilt = await openCachedDerivativeStream(cachePath);

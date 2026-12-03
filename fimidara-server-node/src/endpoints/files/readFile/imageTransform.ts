@@ -182,8 +182,10 @@ export async function transformImageToFile(params: {
   imageResize?: ImageResizeParams;
   format: ImageFormatEnum;
   outputPath: string;
+  signal?: AbortSignal;
 }): Promise<TransformedImageFileResult> {
   validateImageTransformDimensions(params.imageResize);
+  params.signal?.throwIfAborted();
 
   try {
     const pipeline = buildSharpPipeline(
@@ -191,7 +193,21 @@ export async function transformImageToFile(params: {
       params.imageResize,
       params.format
     );
-    const info = await pipeline.toFile(params.outputPath);
+    const abortPipeline = () => {
+      const reason = params.signal?.reason instanceof Error
+        ? params.signal.reason
+        : new Error('Client disconnected');
+      if (!Buffer.isBuffer(params.input)) params.input.destroy(reason);
+      pipeline.destroy(reason);
+    };
+    params.signal?.addEventListener('abort', abortPipeline, {once: true});
+    if (params.signal?.aborted) abortPipeline();
+    let info;
+    try {
+      info = await pipeline.toFile(params.outputPath);
+    } finally {
+      params.signal?.removeEventListener('abort', abortPipeline);
+    }
 
     return {
       format: params.format,
@@ -200,6 +216,7 @@ export async function transformImageToFile(params: {
       contentLength: info.size,
     };
   } catch (error) {
+    if (params.signal?.aborted) throw params.signal.reason ?? error;
     if (
       error instanceof ImageTransformValidationError ||
       error instanceof ImageNotProcessableError

@@ -81,6 +81,7 @@ export interface FilePersistenceGetFileParams
   rangeStart?: number;
   /** End byte position for range request (inclusive). If provided, rangeStart must also be provided. */
   rangeEnd?: number;
+  signal?: AbortSignal;
 }
 
 export interface FilePersistenceDescribeFileParams

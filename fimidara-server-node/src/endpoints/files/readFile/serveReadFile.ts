@@ -51,7 +51,9 @@ export async function readTransformedImage(params: {
   etag: string;
   imageResize?: ImageResizeParams;
   imageFormat?: ImageFormatEnum;
+  signal?: AbortSignal;
 }): Promise<ReadFileEndpointResult> {
+  params.signal?.throwIfAborted();
   const isImageResizeEmpty = isObjectFieldsEmpty(params.imageResize ?? {});
   const canonical = buildCanonicalTransformParams({
     imageResize: params.imageResize,
@@ -64,10 +66,11 @@ export async function readTransformedImage(params: {
     lastUpdatedAt: params.lastModified,
     transform: canonical,
     imageResize: isImageResizeEmpty ? undefined : params.imageResize,
-    loadOriginal: async () => {
+    loadOriginal: async signal => {
       const persistedFileResult = await readPersistedFile(
         params.file,
-        undefined
+        undefined,
+        signal
       );
       if (persistedFileResult.streams.length === 0) {
         throw new ImageNotProcessableError('Could not read source file.');
@@ -75,6 +78,14 @@ export async function readTransformedImage(params: {
       return persistedFileResult.streams[0];
     },
   });
+  if (params.signal) {
+    const abortStream = () => transformed.stream.destroy(new Error('Client disconnected'));
+    if (params.signal.aborted) abortStream();
+    else {
+      params.signal.addEventListener('abort', abortStream, {once: true});
+      transformed.stream.once('close', () => params.signal?.removeEventListener('abort', abortStream));
+    }
+  }
 
   await incrementBandwidthOutUsageRecord({
     agent: params.agent,
@@ -103,6 +114,7 @@ export async function readRawFile(params: {
   lastModified: number;
   etag: string;
   ranges?: Array<{start: number; end: number}>;
+  signal?: AbortSignal;
 }): Promise<ReadFileEndpointResult> {
   await incrementBandwidthOutUsageRecord({
     agent: params.agent,
@@ -113,7 +125,8 @@ export async function readRawFile(params: {
 
   const persistedFileResult = await readPersistedFile(
     params.file,
-    params.ranges
+    params.ranges,
+    params.signal
   );
   const streams = persistedFileResult.streams;
   const isMultipart = params.ranges ? streams.length > 1 : undefined;

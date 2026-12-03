@@ -197,7 +197,7 @@ export class S3FilePersistenceProvider implements FilePersistenceProvider {
     }
 
     const command = new GetObjectCommand(commandInput);
-    const response = await this.s3.send(command);
+    const response = await this.s3.send(command, {abortSignal: params.signal});
 
     return {
       body: <Readable | undefined>response.Body,
