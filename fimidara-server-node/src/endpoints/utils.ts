@@ -96,6 +96,8 @@ export const wrapEndpointREST = <EndpointType extends Endpoint>(
     };
     req.once('aborted', abortOnDisconnect);
     res.once('close', abortOnDisconnect);
+    // The client may have gone away during earlier middleware.
+    if (res.destroyed) abortOnDisconnect();
     await kIjxUtils.asyncLocalStorage().run(async () => {
       try {
         const data = await (getData ? getData(req) : req.body);
@@ -112,7 +114,15 @@ export const wrapEndpointREST = <EndpointType extends Endpoint>(
           res.status(kEndpointConstants.httpStatusCode.ok).json(result ?? {});
         }
       } catch (error: unknown) {
-        if (abortController.signal.aborted) return;
+        const {signal} = abortController;
+        if (
+          signal.aborted &&
+          (error === signal.reason ||
+            (error as NodeJS.ErrnoException)?.code ===
+              'ERR_STREAM_PREMATURE_CLOSE')
+        ) {
+          return;
+        }
         try {
           kIjxUtils.logger().error({
             message: 'Error in endpoint',

@@ -1,6 +1,7 @@
 import {isNumber} from 'lodash-es';
 import {isObjectEmpty, OmitFrom} from 'softkave-js-utils';
 import {Readable} from 'stream';
+import {v7 as uuidv7} from 'uuid';
 import {streamToBuffer} from '../../utils/fns.js';
 import {
   FilePersistenceAppendFileParams,
@@ -181,7 +182,7 @@ export class MemoryFilePersistenceProvider implements FilePersistenceProvider {
   async startMultipartUpload(
     params: FilePersistenceStartMultipartUploadParams
   ): Promise<FilePersistenceStartMultipartUploadResult> {
-    return {multipartId: params.fileId};
+    return {multipartId: uuidv7()};
   }
 
   async deleteMultipartUploadPart(
@@ -428,14 +429,20 @@ export class MemoryFilePersistenceProvider implements FilePersistenceProvider {
   };
 
   protected completeMemoryFile = (
-    params: Pick<FilePersistenceUploadFileParams, 'workspaceId' | 'multipartId'>
+    params: FilePersistenceCompleteMultipartUploadParams
   ) => {
     appAssert(params.multipartId);
     const partsMap = this.getMemoryFileParts({
       workspaceId: params.workspaceId,
       multipartId: params.multipartId,
     });
-    const parts = Object.values(partsMap).sort((a, b) => a.part - b.part);
+    const parts = params.parts
+      .map(({part}) => {
+        const stored = partsMap[part];
+        appAssert(stored, 'Missing multipart data');
+        return stored;
+      })
+      .sort((a, b) => a.part - b.part);
     const assembled = parts.reduce(
       (acc, part): MemoryFilePersistenceProviderFile => {
         return {

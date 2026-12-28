@@ -202,6 +202,7 @@ async function handleReadFileHEADResponse(
 
   res.set(responseHeaders).status(kEndpointConstants.httpStatusCode.ok);
   res.end();
+  for (const stream of convertToArray(result.stream)) stream.destroy();
 }
 
 async function handleReadFileResponse(
@@ -265,7 +266,13 @@ async function handleReadFileResponse(
         boundary
       );
       multipartStream.pipe(res, {end: true});
-      await finished(res, {cleanup: true});
+      try {
+        await finished(res, {cleanup: true});
+      } catch (error) {
+        multipartStream.destroy();
+        for (const stream of streams) stream.destroy();
+        throw error;
+      }
       return;
     } else {
       // Single range response

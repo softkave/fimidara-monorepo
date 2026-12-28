@@ -10,6 +10,8 @@ import {queueJobs} from '../queueJobs.js';
 export async function queueCompleteMultipartUploadJob(props: {
   workspaceId: string;
   fileId: string;
+  clientMultipartId: string;
+  internalMultipartId: string;
   parts: CompleteMultipartUploadInputPart[];
   agent: Agent;
   parentJobId?: string;
@@ -21,6 +23,8 @@ export async function queueCompleteMultipartUploadJob(props: {
 
   const completeParams: CompleteMultipartUploadJobParams = {
     fileId,
+    clientMultipartId: props.clientMultipartId,
+    internalMultipartId: props.internalMultipartId,
     // Saving it as is causes an error in MongoDB. Parts are too large in some
     // cases.
     parts: JSON.stringify(parts),
@@ -33,7 +37,7 @@ export async function queueCompleteMultipartUploadJob(props: {
     {
       createdBy: agent,
       type: kJobType.completeMultipartUpload,
-      idempotencyToken: Date.now().toString(),
+      idempotencyToken: `completeMultipartUpload:${fileId}:${props.internalMultipartId}:${requestId}`,
       params: completeParams,
     },
     {opts}

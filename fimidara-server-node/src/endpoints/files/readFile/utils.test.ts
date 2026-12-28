@@ -1,6 +1,6 @@
 import assert from 'assert';
 import {expectErrorThrownAsync} from 'softkave-js-utils';
-import {Readable} from 'stream';
+import {PassThrough, Readable} from 'stream';
 import {describe, expect, test} from 'vitest';
 import {streamToBuffer} from '../../../utils/fns.js';
 import {InvalidRequestError} from '../../errors.js';
@@ -403,6 +403,25 @@ describe('calculateMultipartContentLength', () => {
 });
 
 describe('formatMultipartResponse', () => {
+  test('closes the output when a part stream is destroyed', async () => {
+    const first = new PassThrough();
+    const output = formatMultipartResponse(
+      [first, Readable.from([Buffer.from('b')])],
+      [
+        {start: 0, end: 0},
+        {start: 2, end: 2},
+      ],
+      4,
+      'text/plain',
+      'boundary'
+    );
+    const closed = new Promise(resolve => output.once('close', resolve));
+    output.resume();
+    first.destroy();
+    await closed;
+    expect(output.destroyed).toBe(true);
+  });
+
   test('creates multipart response for single range', async () => {
     const ranges = [{start: 0, end: 4}];
     const fileSize = 20;

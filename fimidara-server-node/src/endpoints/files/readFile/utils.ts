@@ -431,6 +431,24 @@ export function calculateMultipartContentLength(
  * @param boundary - Multipart boundary string
  * @returns Combined multipart response stream
  */
+/**
+ * Destroy streams when `signal` aborts. Streams are closed without an error so
+ * that a stream with no error listener cannot crash the process.
+ */
+export function stopStreamsOnAbort(streams: Readable[], signal?: AbortSignal) {
+  if (!signal) return;
+  for (const stream of streams) {
+    if (stream.destroyed) continue;
+    const abort = () => stream.destroy();
+    if (signal.aborted) {
+      abort();
+      continue;
+    }
+    signal.addEventListener('abort', abort, {once: true});
+    stream.once('close', () => signal.removeEventListener('abort', abort));
+  }
+}
+
 export function formatMultipartResponse(
   streams: Readable[],
   ranges: Range[],
@@ -439,6 +457,19 @@ export function formatMultipartResponse(
   boundary: string
 ): Readable {
   const output = new PassThrough();
+
+  function waitForDrain() {
+    if (output.destroyed) return Promise.resolve();
+    return new Promise<void>(resolve => {
+      const done = () => {
+        output.off('drain', done);
+        output.off('close', done);
+        resolve();
+      };
+      output.once('drain', done);
+      output.once('close', done);
+    });
+  }
 
   async function writeMultipart() {
     try {
@@ -456,20 +487,32 @@ export function formatMultipartResponse(
         ].join('\r\n');
 
         if (!output.write(partHeaders)) {
-          await new Promise<void>(resolve => output.once('drain', resolve));
+          await waitForDrain();
         }
 
         // Pipe the stream data
-        await new Promise<void>((resolve, reject) => {
-          stream.on('end', resolve);
+        if (output.destroyed) return;
+        if (stream.destroyed && !stream.readableEnded) {
+          output.destroy();
+          return;
+        }
+        const completed = await new Promise<boolean>((resolve, reject) => {
+          stream.on('end', () => resolve(true));
           stream.on('error', reject);
+          stream.on('close', () => resolve(stream.readableEnded));
           stream.pipe(output, {end: false});
         });
+        if (!completed) {
+          output.destroy();
+          return;
+        }
       }
+
+      if (output.destroyed) return;
 
       // Write closing boundary
       if (!output.write(`\r\n--${boundary}--\r\n`)) {
-        await new Promise<void>(resolve => output.once('drain', resolve));
+        await waitForDrain();
       }
       output.end();
     } catch (error) {

@@ -7,7 +7,8 @@ import {IFimidaraSyncRuntimeOpts, kFileEntryType} from './types.js';
 
 export async function copyFileOrFolder(opts: IFimidaraSyncRuntimeOpts) {
   const {fimidarapath, localpath} = opts;
-  let type = (await checkFimidaraType(fimidarapath, opts))?.type;
+  const remote = await checkFimidaraType(fimidarapath, opts);
+  let type = remote?.type;
 
   if (isUndefined(type)) {
     try {
@@ -24,7 +25,12 @@ export async function copyFileOrFolder(opts: IFimidaraSyncRuntimeOpts) {
   }
 
   if (type === kFileEntryType.file) {
-    await copyFile(fimidarapath, localpath, opts);
+    await copyFile(
+      fimidarapath,
+      localpath,
+      opts,
+      remote?.type === kFileEntryType.file ? remote.file : undefined
+    );
   } else if (type === kFileEntryType.folder) {
     const filePageSize = 20;
     await copyFolder(fimidarapath, localpath, opts, filePageSize);

@@ -109,9 +109,10 @@ async function writeDerivativeFromOriginal(params: {
   await mkdir(path.dirname(params.cachePath), {recursive: true});
   const tmpPath = tmpSiblingPath(params.cachePath);
 
+  let original: Readable | Buffer | undefined;
   try {
     params.signal?.throwIfAborted();
-    const original = await params.loadOriginal(params.signal);
+    original = await params.loadOriginal(params.signal);
     params.signal?.throwIfAborted();
     await transformImageToFile({
       input: original,
@@ -122,6 +123,7 @@ async function writeDerivativeFromOriginal(params: {
     });
     await rename(tmpPath, params.cachePath);
   } catch (error) {
+    if (original && !Buffer.isBuffer(original)) original.destroy();
     await unlink(tmpPath).catch(() => undefined);
     throw error;
   }
@@ -159,6 +161,9 @@ async function ensureDerivative(params: {
         });
       } catch (error) {
         if (signal.aborted) throw signal.reason ?? error;
+        // Lock timeout / contention: still try to materialize on disk so
+        // waiters can stream the same file (rename is atomic; last writer
+        // wins).
         if (await pathExists(params.cachePath)) return;
         kIjxUtils.logger().error({
           message: 'Image derivative lock failed; transforming without lock',
@@ -168,11 +173,17 @@ async function ensureDerivative(params: {
         await writeDerivativeFromOriginal({...params, signal});
       }
     })();
-    entry = {promise: work, controller, consumers: 0};
-    inflight.set(cacheKey, entry);
-    void work.finally(() => {
-      if (inflight.get(cacheKey) === entry) inflight.delete(cacheKey);
-    }).catch(() => undefined);
+    const created: InflightDerivative = {
+      promise: work,
+      controller,
+      consumers: 0,
+    };
+    entry = created;
+    inflight.set(cacheKey, created);
+    const clear = () => {
+      if (inflight.get(cacheKey) === created) inflight.delete(cacheKey);
+    };
+    void work.then(clear, clear);
   }
 
   const current = entry;
@@ -184,20 +195,28 @@ async function ensureDerivative(params: {
       released = true;
       params.signal?.removeEventListener('abort', onAbort);
       current.consumers -= 1;
-      if (current.consumers === 0 && inflight.get(cacheKey) === current) {
-        current.controller.abort(new Error('No image transformation consumers remain'));
-      }
     };
     const onAbort = () => {
+      if (released) return;
       release();
+      if (current.consumers === 0) {
+        current.controller.abort(
+          new Error('No image transformation consumers remain')
+        );
+      }
       reject(params.signal?.reason ?? new Error('Client disconnected'));
     };
     params.signal?.addEventListener('abort', onAbort, {once: true});
     current.promise.then(
-      () => { release(); resolve(); },
-      error => { release(); reject(error); }
+      () => {
+        release();
+        resolve();
+      },
+      error => {
+        release();
+        reject(error);
+      }
     );
-    if (params.signal?.aborted) onAbort();
   });
 }
 

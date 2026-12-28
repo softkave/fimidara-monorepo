@@ -1,6 +1,5 @@
 import { fileValidationParts } from "@/lib/validation/file";
-import { debounce } from "lodash-es";
-import { SingleFileFormValue } from "./types";
+import type { SingleFileFormValue } from "./types";
 
 const kImageExtensions = new Set([
   "jpg",
@@ -26,11 +25,7 @@ export function isImageFile(file: {
     return true;
   }
 
-  const ext = (
-    file.ext ||
-    file.name?.split(".").pop() ||
-    ""
-  ).toLowerCase();
+  const ext = (file.ext || file.name?.split(".").pop() || "").toLowerCase();
 
   return kImageExtensions.has(ext);
 }
@@ -69,33 +64,22 @@ export function getFirstFoldername(names: string[]) {
   return undefined;
 }
 
-export const replaceBaseFoldername = <
-  T extends Pick<SingleFileFormValue, "name">
->(
-  files: T[],
-  foldername: string
-) => {
-  return files.map((file) => {
-    let names = file.name.split("/");
-    const baseFoldernameIndex = names.findIndex(
-      (name) => !!name && name !== "." && name !== ".."
-    );
+/** The selected root is editable separately. Keep the path below it intact. */
+export function directoryEntryName(
+  file: Pick<File, "name" | "webkitRelativePath">
+) {
+  const segments = file.webkitRelativePath?.replace(/\\/g, "/").split("/");
+  if (!segments || segments.length < 2) return normalizeFimidaraName(file.name);
+  // Keep empty segments visible to validation instead of silently flattening them.
+  return segments.slice(1).map(normalizeFimidaraName).join("/");
+}
 
-    if (baseFoldernameIndex === -1) {
-      //  do nothing
-    } else if (baseFoldernameIndex === names.length - 1) {
-      names = names
-        .slice(0, Math.max(0, baseFoldernameIndex))
-        .concat(foldername, names.slice(baseFoldernameIndex));
-    } else {
-      names[baseFoldernameIndex] = foldername;
-    }
-
-    return { ...file, name: names.join("/") };
-  });
-};
-
-export const debouncedReplaceBaseFolderName = debounce(
-  replaceBaseFoldername,
-  500
-);
+export function replacementFields(
+  file: NonNullable<SingleFileFormValue["file"]>
+) {
+  return {
+    file,
+    mimetype: file.type || "application/octet-stream",
+    encoding: undefined,
+  };
+}

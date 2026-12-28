@@ -1,7 +1,9 @@
+import {pipeline} from 'stream/promises';
 import assert from 'assert';
 import fse from 'fs-extra';
 import {compact, first, isNumber} from 'lodash-es';
 import path from 'path';
+import {v7 as uuidv7} from 'uuid';
 import {FimidaraSuppliedConfig} from '../../resources/config.js';
 import {appAssert} from '../../utils/assertion.js';
 import {noopAsync, pathJoin} from '../../utils/fns.js';
@@ -126,7 +128,7 @@ export class LocalFsFilePersistenceProvider implements FilePersistenceProvider {
   async startMultipartUpload(
     params: FilePersistenceStartMultipartUploadParams
   ): Promise<FilePersistenceStartMultipartUploadResult> {
-    return {multipartId: params.fileId};
+    return {multipartId: uuidv7()};
   }
 
   async deleteMultipartUploadPart(
@@ -477,34 +479,26 @@ export class LocalFsFilePersistenceProvider implements FilePersistenceProvider {
       mount: params.mount,
     });
 
-    await fse.ensureFile(nativePath);
-    const writeStream = fse.createWriteStream(nativePath, {
-      autoClose: true,
-      emitClose: true,
-    });
-
+    const dir = path.dirname(nativePath);
+    await fse.ensureDir(dir);
+    const staging = await fse.promises.mkdtemp(path.join(dir, '.multipart-'));
+    const output = path.join(staging, 'assembled');
     const partsDir = pathJoin(
       this.partsNamepath,
       params.filepath,
       params.multipartId
     );
+    async function* readParts() {
+      for (const part of [...params.parts].sort((a, b) => a.part - b.part)) {
+        yield* fse.createReadStream(pathJoin(partsDir, part.part.toString()));
+      }
+    }
 
-    const sortedParts = params.parts.sort((a, b) => a.part - b.part);
-
-    // TODO: this is not efficient because it reads the entire directory into
-    // memory. Also, it writes the parts in order, which I think prolly there's a
-    // better way to do this.
-    for (const part of sortedParts) {
-      const partPath = pathJoin(partsDir, part.part.toString());
-      const partStream = fse.createReadStream(partPath, {autoClose: true});
-      partStream.pipe(writeStream, {end: false});
-      const promise = new Promise<void>((resolve, reject) => {
-        partStream.on('end', resolve);
-        partStream.on('error', reject);
-      });
-
-      // Wait for the part to finish writing to avoid a race condition
-      await promise;
+    try {
+      await pipeline(readParts(), fse.createWriteStream(output));
+      await fse.promises.rename(output, nativePath);
+    } finally {
+      await fse.promises.rm(staging, {recursive: true, force: true});
     }
 
     kIjxUtils.promises().callAndForget(() => this.cleanupPartsFile(params));

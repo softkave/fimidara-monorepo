@@ -15,6 +15,7 @@ import {pathExtract} from '../../../utils/fns.js';
 import {newWorkspaceResource} from '../../../utils/resource.js';
 import {queueProbeImageDimensionsJob} from '../../jobs/queueFns/probeImageDimensions.js';
 import {isProcessableImageFile} from '../readFile/imageFormat.js';
+import {assertActiveUpload} from '../completeMultipartUpload/session.js';
 import {assertFile} from '../utils.js';
 import {
   getFinalFileUpdate,
@@ -82,6 +83,14 @@ async function updateFileAndInsertMountEntry(params: {
   } = params;
 
   return await kIjxSemantic.utils().withTxn(async opts => {
+    if (file.internalMultipartId) {
+      const active = await kIjxSemantic.file().getOneById(file.resourceId, opts);
+      assertActiveUpload(
+        active,
+        file.clientMultipartId,
+        file.internalMultipartId
+      );
+    }
     const {namepath, ext} = pathExtract(persistedMountData.filepath);
     const [savedFile] = await Promise.all([
       kIjxSemantic.file().getAndUpdateOneById(file.resourceId, update, opts),
