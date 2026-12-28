@@ -60,7 +60,7 @@ export function MultipleFilesForm(props: MultipleFilesFormProps) {
                     )
                 );
 
-                form.setValue("files", update);
+                form.setValue("files", update, { shouldValidate: true });
               }}
               buttonText="Select Files"
               showFileList={false}

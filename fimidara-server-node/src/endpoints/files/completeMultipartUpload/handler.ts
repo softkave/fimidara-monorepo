@@ -4,6 +4,7 @@ import {kFimidaraPermissionActions} from '../../../definitions/permissionItem.js
 import {validate} from '../../../utils/validate.js';
 import {queueCompleteMultipartUploadJob} from '../../jobs/queueFns/completeMultipartUpload.js';
 import {extractPublicFile, getAndCheckFileAuthorization} from '../utils.js';
+import {assertActiveUpload} from './session.js';
 import {CompleteMultipartUploadEndpoint} from './types.js';
 import {completeMultipartUploadJoiSchema} from './validation.js';
 
@@ -28,7 +29,10 @@ const completeMultipartUpload: CompleteMultipartUploadEndpoint =
       })
     );
 
+    assertActiveUpload(file, data.clientMultipartId, file.internalMultipartId);
     const job = await queueCompleteMultipartUploadJob({
+      clientMultipartId: data.clientMultipartId,
+      internalMultipartId: file.internalMultipartId,
       workspaceId: file.workspaceId,
       fileId: file.resourceId,
       parts: data.parts,

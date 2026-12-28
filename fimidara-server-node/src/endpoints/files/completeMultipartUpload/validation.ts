@@ -11,9 +11,10 @@ export const completeMultipartUploadJoiSchema =
       parts: Joi.array()
         .items(
           Joi.object({
-            part: Joi.number().required(),
+            part: fileValidationSchemas.part.required(),
           })
         )
+        .unique('part')
         .min(1)
         .max(kFileConstants.maxPartNumber)
         .required(),

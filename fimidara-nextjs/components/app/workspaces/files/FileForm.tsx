@@ -4,15 +4,11 @@ import { cn } from "@/components/utils.ts";
 import { FormAlert } from "@/components/utils/FormAlert";
 import { useToast } from "@/hooks/use-toast.ts";
 import { addRootnameToPath, folderConstants } from "@/lib/definitions/folder";
-import {
-  uploadWorkspaceFile,
-  useWorkspaceFileUpdateMutationHook,
-} from "@/lib/hooks/mutationHooks";
+import { useWorkspaceFileUpdateMutationHook } from "@/lib/hooks/mutationHooks";
 import { useFormHelpers } from "@/lib/hooks/useFormHelpers";
-import { useTransferProgressHandler } from "@/lib/hooks/useTransferProgress";
+import { useUploadBatch } from "./useUploadBatch";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { File as FimidaraFile, stringifyFimidaraFilepath } from "fimidara";
-import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { FilesFormUploadProgress } from "./FilesFormUploadProgress";
@@ -20,7 +16,7 @@ import { MultipleFilesForm } from "./MultipleFilesForm";
 import { SingleFileForm } from "./SingleFileForm";
 import { SingleFileFormValue } from "./types";
 import { getNewFileLocalId } from "./utils";
-import { newFileValidationSchema } from "./validation";
+import { fileFormValidationSchema } from "./validation";
 
 export interface FileFormValue {
   files: Array<SingleFileFormValue>;
@@ -45,10 +41,6 @@ function getFileFormInputFromFile(item: FimidaraFile): FileFormValue {
   };
 }
 
-const newFileFormValidationSchema = z.object({
-  files: z.array(newFileValidationSchema).min(1),
-});
-
 export interface FileFormProps {
   file?: FimidaraFile;
   className?: string;
@@ -61,11 +53,8 @@ export interface FileFormProps {
 export default function FileForm(props: FileFormProps) {
   const { file, className, folderpath, workspaceId, workspaceRootname } = props;
   const { toast } = useToast();
-  const progressHandlerHook = useTransferProgressHandler();
-  const [uploading, setUploading] = useState(false);
-  const [uploadError, setUploadError] = useState<unknown>();
-  const form = useForm<z.infer<typeof newFileFormValidationSchema>>({
-    resolver: zodResolver(newFileFormValidationSchema),
+  const form = useForm<z.infer<typeof fileFormValidationSchema>>({
+    resolver: zodResolver(fileFormValidationSchema),
     defaultValues: file ? getFileFormInputFromFile(file) : initialValues,
   });
 
@@ -75,136 +64,55 @@ export default function FileForm(props: FileFormProps) {
     },
   });
 
-  const submitFile = async (input: SingleFileFormValue, index: number) => {
-    const filepath = file
-      ? stringifyFimidaraFilepath(file, workspaceRootname)
-      : addRootnameToPath(
-          folderpath
-            ? `${folderpath}${folderConstants.nameSeparator}${input.name}`
-            : input.name,
-          workspaceRootname
-        );
-
-    if (input.resourceId) {
-      if (input.file) {
-        const runUpload = async () => {
-          progressHandlerHook.resetForRetry(filepath, input.file!.size);
-          try {
-            const result = await uploadWorkspaceFile({
-              fileId: input.resourceId,
-              data: input.file!,
-              size: input.file!.size,
-              description: input.description || undefined,
-              mimetype: input.mimetype,
-              encoding: input.encoding,
-              clientMultipartId: input.file!.name,
-              afterPart: progressHandlerHook.getProgressHandler({
-                identifier: filepath,
-                totalSize: input.file!.size,
-              }),
-              resume: true,
-              firePartEventsForResumedParts: true,
-            });
-
-            progressHandlerHook.markComplete(filepath, {
-              fileId: result.file.resourceId,
-              workspaceId,
-              totalSize: input.file!.size,
-            });
-            form.setValue(`files.${index}.resourceId`, result.file.resourceId);
-            toast({ title: "File uploaded" });
-            return result;
-          } catch (e) {
-            progressHandlerHook.setOpError(filepath, e);
-            throw e;
-          }
-        };
-
-        progressHandlerHook.registerRetry(filepath, runUpload);
-        return await runUpload();
-      } else {
-        return await updateHook.runAsync({
-          fileId: input.resourceId,
-          file: {
-            description: input.description || undefined,
-            mimetype: input.mimetype,
-
-            // TODO: add to server
-            // encoding: input.encoding,
-          },
-        });
+  const rows = form.watch("files");
+  const batch = useUploadBatch({
+    workspaceId,
+    replaceId: file?.resourceId,
+    getRows: () => form.getValues("files"),
+    getPath: (entry) =>
+      file
+        ? stringifyFimidaraFilepath(file, workspaceRootname)
+        : addRootnameToPath(
+            [folderpath, entry.name]
+              .filter(Boolean)
+              .join(folderConstants.nameSeparator),
+            workspaceRootname
+          ),
+    onSuccess(index, id) {
+      form.setValue(`files.${index}.resourceId`, id);
+      if (file) {
+        form.setValue(`files.${index}.file`, undefined);
+        toast({ title: "File replaced" });
       }
+    },
+  });
+
+  const onSubmit = async ({ files }: FileFormValue) => {
+    if (batch.uploading) return;
+    const [entry] = files;
+    if (file && !entry.file) {
+      updateHook.run({
+        fileId: file.resourceId,
+        file: {
+          description: entry.description || undefined,
+          mimetype: entry.mimetype,
+        },
+      });
     } else {
-      if (!input.file) {
-        // TODO: show error?
-        return;
-      }
-
-      const runUpload = async () => {
-        progressHandlerHook.resetForRetry(filepath, input.file!.size);
-        try {
-          const result = await uploadWorkspaceFile({
-            filepath,
-            data: input.file!,
-            size: input.file!.size,
-            description: input.description || undefined,
-            mimetype: input.mimetype,
-            encoding: input.encoding,
-            clientMultipartId: input.file!.name,
-            afterPart: progressHandlerHook.getProgressHandler({
-              identifier: filepath,
-              totalSize: input.file!.size,
-            }),
-            resume: true,
-            firePartEventsForResumedParts: true,
-          });
-
-          progressHandlerHook.markComplete(filepath, {
-            fileId: result.file.resourceId,
-            workspaceId,
-            totalSize: input.file!.size,
-          });
-          form.setValue(`files.${index}.resourceId`, result.file.resourceId);
-          toast({ title: "File uploaded" });
-          return result;
-        } catch (e) {
-          progressHandlerHook.setOpError(filepath, e);
-          throw e;
-        }
-      };
-
-      progressHandlerHook.registerRetry(filepath, runUpload);
-      return await runUpload();
+      await batch.run(files);
     }
   };
 
-  const onSubmit = async (
-    data: z.infer<typeof newFileFormValidationSchema>
-  ) => {
-    setUploading(true);
-    setUploadError(undefined);
-    try {
-      // Must not use a shared ahooks runAsync here — parallel runAsync cancels
-      // earlier requests when a later one starts.
-      await Promise.all(
-        data.files.map((entry, index) => submitFile(entry, index))
-      );
-    } catch (e) {
-      setUploadError(e);
-      throw e;
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const loading = updateHook.loading || uploading;
-  const error = updateHook.error || uploadError;
+  const loading = updateHook.loading || batch.uploading;
+  const error = updateHook.error;
   useFormHelpers(form, { errors: error });
 
   let contentNode: React.ReactNode = null;
 
   if (file) {
-    contentNode = <SingleFileForm isExistingFile form={form} index={0} />;
+    contentNode = (
+      <SingleFileForm disabled={loading} isExistingFile form={form} index={0} />
+    );
   } else {
     contentNode = (
       <div className="mb-4">
@@ -225,13 +133,25 @@ export default function FileForm(props: FileFormProps) {
       >
         <FormAlert error={error} />
         <div className="space-y-4">{contentNode}</div>
+        {batch.summary && <p role="status">{batch.summary}</p>}
         <FilesFormUploadProgress
-          identifiers={progressHandlerHook.identifiers}
-          onDismiss={progressHandlerHook.clearProgress}
+          identifiers={batch.progress.identifiers}
+          onDismiss={batch.progress.clearProgress}
         />
         <div>
-          <Button type="submit" loading={loading} className="w-full">
-            {file ? "Update File" : "Upload File"}
+          <Button
+            type="submit"
+            disabled={
+              !file && !!rows.length && rows.every((row) => !!row.resourceId)
+            }
+            loading={loading}
+            className="w-full"
+          >
+            {file
+              ? "Update File"
+              : batch.failed
+              ? "Retry pending uploads"
+              : "Upload File"}
           </Button>
         </div>
       </form>

@@ -21,8 +21,8 @@ export const selectedFilesSchema = z.object({
 
 export interface SelectedFilesFormProps extends StyleableComponentProps {
   form: UseFormReturn<z.infer<typeof selectedFilesSchema>>;
+  disabled?: boolean;
   isDirectory?: boolean;
-  beforeUpdateModifyName?: (name: string) => string;
   workspaceId?: string;
 }
 
@@ -32,25 +32,17 @@ function getFirstErrorMessage(errors: Record<string, FieldError>) {
 }
 
 export function SelectedFilesForm(props: SelectedFilesFormProps) {
-  const {
-    form,
-    className,
-    style,
-    isDirectory,
-    beforeUpdateModifyName,
-    workspaceId,
-  } = props;
+  const { form, className, style, isDirectory, workspaceId } = props;
 
   const wFiles = form.watch("files");
 
   const handleRemoveFile = (index: number) => {
     const update = wFiles.filter((nextValue, nextIndex) => nextIndex !== index);
-    form.setValue("files", update);
-    form.clearErrors(`files.${index}`);
+    form.setValue("files", update, { shouldValidate: true });
   };
 
   const panelNodes = wFiles.map((value, index) => {
-    const errors = form.getFieldState(`files.${index}`)?.error;
+    const errors = form.formState.errors.files?.[index];
     const errorMessage = getFirstErrorMessage(
       (errors || {}) as Record<string, FieldError>
     );
@@ -62,57 +54,54 @@ export function SelectedFilesForm(props: SelectedFilesFormProps) {
 
     return (
       <AccordionItem key={value.__localId} value={value.__localId}>
-        <AccordionTrigger>
-          <div className="grid grid-cols-[1fr_auto] items-center mr-2 gap-2 flex-1">
-            <div className="flex flex-col items-start flex-1 gap-1">
-              <span className="text-left break-words">{value.name}</span>
-              {isUploaded ? (
-                <span className="inline-flex items-center gap-x-2 text-sm text-green-700">
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  Uploaded
-                  {fileHref ? (
-                    <>
-                      <span aria-hidden className="text-base leading-none text-secondary font-bold">
-                        ·
-                      </span>
-                      <Link
-                        href={fileHref}
-                        className="text-primary hover:underline"
-                        onClick={(evt) => evt.stopPropagation()}
-                      >
-                        Open
-                      </Link>
-                    </>
-                  ) : null}
-                </span>
-              ) : null}
-              {errorMessage && (
-                <span className="text-sm font-medium text-destructive text-left">
-                  {errorMessage}
-                </span>
-              )}
-            </div>
-            <div className="gap-4 flex items-center">
-              {value?.file ? (
-                <span className="text-secondary">
-                  {prettyBytes(value.file.size)}
-                </span>
-              ) : null}
-              <IconButton
-                onClick={() => handleRemoveFile(index)}
-                icon={<Trash2 className="h-4 w-4" />}
-              />
-            </div>
+        <div className="flex items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <AccordionTrigger>
+              <span className="min-w-0 break-words">
+                {value.name}
+                {value.file && (
+                  <span className="ml-2 text-muted-foreground">
+                    {prettyBytes(value.file.size)}
+                  </span>
+                )}
+                {errorMessage && (
+                  <span role="alert" className="block text-sm text-destructive">
+                    {errorMessage}
+                  </span>
+                )}
+              </span>
+            </AccordionTrigger>
           </div>
-        </AccordionTrigger>
+          {isUploaded && (
+            <span className="inline-flex items-center gap-1 text-sm text-green-700">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Uploaded
+              {fileHref && (
+                <Link
+                  href={fileHref}
+                  aria-label={`Open ${value.name}`}
+                  className="text-primary hover:underline"
+                >
+                  Open
+                </Link>
+              )}
+            </span>
+          )}
+          <IconButton
+            disabled={props.disabled}
+            buttonProps={{ "aria-label": `Remove ${value.name}` }}
+            onClick={() => handleRemoveFile(index)}
+            icon={<Trash2 className="h-4 w-4" />}
+          />
+        </div>
         <AccordionContent>
           <SingleFileForm
             key={value.__localId}
             index={index}
             form={form}
-            isExistingFile={!!value.resourceId}
+            disabled={props.disabled || isUploaded}
+            isExistingFile={isUploaded}
             isDirectory={isDirectory}
-            beforeUpdateModifyName={beforeUpdateModifyName}
           />
         </AccordionContent>
       </AccordionItem>
