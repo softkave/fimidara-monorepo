@@ -58,6 +58,7 @@ const readFile: ReadFileEndpoint = async reqData => {
       etag,
       imageResize: data.imageResize,
       imageFormat: data.imageFormat,
+      signal: reqData.abortSignal,
     });
   }
 
@@ -68,6 +69,7 @@ const readFile: ReadFileEndpoint = async reqData => {
     lastModified,
     etag,
     ranges,
+    signal: reqData.abortSignal,
   });
 };
 

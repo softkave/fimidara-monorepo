@@ -1,11 +1,20 @@
 import assert from 'assert';
+import {getEventListeners} from 'events';
 import {mkdtemp, readFile, rm} from 'fs/promises';
 import {tmpdir} from 'os';
 import path from 'path';
 import {fileURLToPath} from 'url';
 import sharp from 'sharp';
-import {Readable} from 'stream';
-import {afterAll, afterEach, beforeAll, describe, expect, test} from 'vitest';
+import {PassThrough, Readable} from 'stream';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  test,
+  vi,
+} from 'vitest';
 import {completeTests} from '../../testHelpers/helpers/testFns.js';
 import {initTests} from '../../testHelpers/utils.js';
 import {kIjxUtils} from '../../../contexts/ijx/injectables.js';
@@ -166,6 +175,38 @@ describe('imageTransform', () => {
     expect(result.format).toBe('png');
   });
 
+  test('stops reading the source stream when aborted', async () => {
+    const input = new PassThrough();
+    input.write(Buffer.from('partial'));
+    const controller = new AbortController();
+    const result = transformImageToFile({
+      input,
+      format: ImageFormatEnumMap.png,
+      outputPath: await outPath('aborted.png'),
+      signal: controller.signal,
+    });
+    controller.abort(new Error('Client disconnected'));
+    await expect(result).rejects.toThrow('Client disconnected');
+    expect(input.destroyed).toBe(true);
+  });
+
+  test('discards a buffer transform aborted while encoding', async () => {
+    const input = await sharp({
+      create: {width: 64, height: 64, channels: 3, background: 'red'},
+    })
+      .png()
+      .toBuffer();
+    const controller = new AbortController();
+    const result = transformImageToFile({
+      input,
+      format: ImageFormatEnumMap.png,
+      outputPath: await outPath('aborted-buffer.png'),
+      signal: controller.signal,
+    });
+    controller.abort(new Error('Client disconnected'));
+    await expect(result).rejects.toThrow('Client disconnected');
+  });
+
   test('rejects oversized requested dimensions', () => {
     expect(() =>
       validateImageTransformDimensions({width: 5000, height: 5001})
@@ -294,6 +335,68 @@ describe('imageDerivativeCache', () => {
     (
       kIjxUtils.suppliedConfig() as {imageDerivativeCacheDir?: string}
     ).imageDerivativeCacheDir = previous;
+  });
+
+  test('cancels a shared transform when its last client leaves', async () => {
+    const previous = kIjxUtils.suppliedConfig().imageDerivativeCacheDir;
+    (
+      kIjxUtils.suppliedConfig() as {imageDerivativeCacheDir?: string}
+    ).imageDerivativeCacheDir = cacheDir;
+    const transform = buildCanonicalTransformParams({
+      imageFormat: 'png',
+      file: {mimetype: 'image/png', ext: 'png'},
+    });
+    let transformSignal: AbortSignal | undefined;
+    const loadOriginal = (signal?: AbortSignal) => {
+      transformSignal = signal;
+      return new Promise<Readable>((_resolve, reject) => {
+        signal?.addEventListener(
+          'abort',
+          () => reject(signal.reason ?? new Error('Aborted')),
+          {once: true}
+        );
+      });
+    };
+    const firstController = new AbortController();
+    const secondController = new AbortController();
+    const params = {
+      fileId: 'file_test_abort_shared_transform',
+      lastUpdatedAt: 1,
+      transform,
+      loadOriginal,
+    };
+
+    try {
+      const first = getOrCreateImageDerivative({
+        ...params,
+        signal: firstController.signal,
+      });
+      while (!transformSignal) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      const second = getOrCreateImageDerivative({
+        ...params,
+        signal: secondController.signal,
+      });
+      // The second caller joins the shared transform once it listens for abort.
+      await vi.waitFor(() =>
+        expect(
+          getEventListeners(secondController.signal, 'abort')
+        ).toHaveLength(1)
+      );
+
+      firstController.abort(new Error('First client disconnected'));
+      await expect(first).rejects.toThrow('First client disconnected');
+      expect(transformSignal.aborted).toBe(false);
+
+      secondController.abort(new Error('Second client disconnected'));
+      await expect(second).rejects.toThrow('Second client disconnected');
+      expect(transformSignal.aborted).toBe(true);
+    } finally {
+      (
+        kIjxUtils.suppliedConfig() as {imageDerivativeCacheDir?: string}
+      ).imageDerivativeCacheDir = previous;
+    }
   });
 
   test('different lastUpdatedAt uses a different cache path and reloads', async () => {

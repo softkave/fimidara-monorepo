@@ -1,4 +1,8 @@
+import {once} from 'events';
+import express from 'express';
 import {readFile as readFileFs} from 'fs/promises';
+import http from 'http';
+import type {AddressInfo} from 'net';
 import path from 'path';
 import {fileURLToPath} from 'url';
 import {faker} from '@faker-js/faker';
@@ -14,14 +18,17 @@ import {
   describe,
   expect,
   test,
+  vi,
 } from 'vitest';
 import {
+  FilePersistenceGetFileParams,
   FilePersistenceProvider,
   FileProviderResolver,
   PersistedFile,
 } from '../../../contexts/file/types.js';
 import {kIjxSemantic, kIjxUtils} from '../../../contexts/ijx/injectables.js';
 import {kRegisterIjxUtils} from '../../../contexts/ijx/register.js';
+import type {IServerRequest} from '../../../contexts/types.js';
 import {getStringListQuery} from '../../../contexts/semantic/utils.js';
 import {ResolvedMountEntry} from '../../../definitions/fileBackend.js';
 import {kFimidaraPermissionActions} from '../../../definitions/permissionItem.js';
@@ -71,7 +78,8 @@ import {getCostForUsage} from '../../usageRecords/constants.js';
 import {UsageLimitExceededError} from '../../usageRecords/errors.js';
 import {getUsageRecordReportingPeriod} from '../../usageRecords/utils.js';
 import {PermissionDeniedError} from '../../users/errors.js';
-import {RangeNotSatisfiableError} from '../errors.js';
+import {wrapEndpointREST} from '../../utils.js';
+import {FileReadFailedError, RangeNotSatisfiableError} from '../errors.js';
 import {stringifyFilenamepath} from '../utils.js';
 import readFile from './handler.js';
 import {ReadFileEndpointParams} from './types.js';
@@ -287,6 +295,100 @@ describe('readFile', () => {
     expect((await sharp(buf).metadata()).format).toBe('jpeg');
   });
 
+  test.each([
+    {name: 'raw read', imageFormat: undefined},
+    {name: 'image transform', imageFormat: 'jpeg' as const},
+  ])('cancels a $name on client disconnect', async ({imageFormat}) => {
+    const {
+      sessionAgent,
+      workspace,
+      adminUserToken: userToken,
+    } = await getTestSessionAgent(kFimidaraResourceType.User, {
+      permissions: {actions: [kFimidaraPermissionActions.readFile]},
+    });
+    const {file} = await insertFileForTest(userToken, workspace, {}, 'png', {
+      width: 50,
+      height: 50,
+    });
+
+    let backendSignal: AbortSignal | undefined;
+    class StalledFileProvider extends NoopFilePersistenceProviderContext {
+      readFile = async (
+        params: FilePersistenceGetFileParams
+      ): Promise<PersistedFile> => {
+        backendSignal = params.signal;
+        return new Promise((_resolve, reject) =>
+          params.signal?.addEventListener(
+            'abort',
+            () => reject(params.signal?.reason),
+            {once: true}
+          )
+        );
+      };
+    }
+    kRegisterIjxUtils.fileProviderResolver(() => new StalledFileProvider());
+
+    const app = express();
+    const {auth} = mockExpressRequestWithAgentToken(sessionAgent.agentToken);
+    let settled: Promise<unknown> | undefined;
+    const handler = wrapEndpointREST(readFile, undefined, undefined, () => ({
+      filepath: stringifyFilenamepath(file, workspace.rootname),
+      imageFormat,
+    }));
+    app.get('/', (req, res) => {
+      (req as unknown as IServerRequest).auth = auth;
+      settled = Promise.resolve(handler(req, res));
+    });
+    const server = app.listen(0);
+    await once(server, 'listening');
+    const {port} = server.address() as AddressInfo;
+    const request = http.get(`http://127.0.0.1:${port}/`);
+    request.on('error', () => undefined);
+    try {
+      await vi.waitFor(() => expect(backendSignal).toBeDefined(), {
+        timeout: 5000,
+      });
+      request.destroy();
+      await settled;
+      await vi.waitFor(() => expect(backendSignal?.aborted).toBe(true));
+    } finally {
+      request.destroy();
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  test('closes the response stream when the client disconnects', async () => {
+    const {
+      sessionAgent,
+      workspace,
+      adminUserToken: userToken,
+    } = await getTestSessionAgent(kFimidaraResourceType.User, {
+      permissions: {actions: [kFimidaraPermissionActions.readFile]},
+    });
+    const {file} = await insertFileForTest(userToken, workspace, {}, 'png', {
+      width: 50,
+      height: 50,
+    });
+    for (const imageFormat of [undefined, 'jpeg' as const]) {
+      const controller = new AbortController();
+      const result = await readFile(
+        RequestData.fromExpressRequest<ReadFileEndpointParams>(
+          mockExpressRequestWithAgentToken(sessionAgent.agentToken),
+          {
+            filepath: stringifyFilenamepath(file, workspace.rootname),
+            imageFormat,
+          },
+          controller.signal
+        )
+      );
+      assertEndpointResultOk(result);
+      assert.ok(!Array.isArray(result.stream));
+      controller.abort(new Error('Client disconnected'));
+      expect(result.stream.destroyed).toBe(true);
+    }
+  });
+
   test('rejects non-image transform requests', async () => {
     const {
       sessionAgent,
@@ -474,7 +576,7 @@ describe('readFile', () => {
     await expectFileBodyEqual(testBuffer, result.stream as Readable);
   });
 
-  test('returns an empty stream if file exists and backends do not have file', async () => {
+  test('fails if file exists and backends do not have file', async () => {
     const {userToken} = await insertUserForTest();
     const {workspace} = await insertWorkspaceForTest(userToken);
     const {file} = await insertFileForTest(userToken, workspace, {
@@ -489,12 +591,7 @@ describe('readFile', () => {
       mockExpressRequestWithAgentToken(userToken),
       {filepath: stringifyFilenamepath(file, workspace.rootname)}
     );
-    const result = await readFile(reqData);
-    assertEndpointResultOk(result);
-
-    const testBuffer = Buffer.from([]);
-    assert.ok(!Array.isArray(result.stream));
-    await expectFileBodyEqual(testBuffer, result.stream as Readable);
+    await expect(readFile(reqData)).rejects.toBeInstanceOf(FileReadFailedError);
   });
 
   test('increments usage', async () => {

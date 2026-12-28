@@ -197,7 +197,15 @@ export class S3FilePersistenceProvider implements FilePersistenceProvider {
     }
 
     const command = new GetObjectCommand(commandInput);
-    const response = await this.s3.send(command);
+    // Only cancel while waiting for the response. Once the body is returned,
+    // the caller destroys it; the SDK would otherwise emit an error on it.
+    const controller = new AbortController();
+    const abortRequest = () => controller.abort(params.signal?.reason);
+    if (params.signal?.aborted) abortRequest();
+    else params.signal?.addEventListener('abort', abortRequest, {once: true});
+    const response = await this.s3
+      .send(command, {abortSignal: controller.signal})
+      .finally(() => params.signal?.removeEventListener('abort', abortRequest));
 
     return {
       body: <Readable | undefined>response.Body,

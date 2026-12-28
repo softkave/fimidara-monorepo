@@ -168,6 +168,37 @@ function buildSharpPipeline(
 }
 
 /**
+ * sharp buffers the whole input stream before encoding and cannot be
+ * interrupted once encoding starts, so an abort only stops it while reading.
+ */
+async function writeSharpOutput(
+  pipeline: Sharp,
+  params: {input: Readable | Buffer; outputPath: string; signal?: AbortSignal}
+) {
+  const {input, outputPath, signal} = params;
+  const output = pipeline.toFile(outputPath);
+  if (!signal || Buffer.isBuffer(input)) return output;
+
+  let rejectAborted: (reason: unknown) => void = () => undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    rejectAborted = reject;
+  });
+  const abortPipeline = () => {
+    if (pipeline.writableEnded) return;
+    input.unpipe(pipeline);
+    input.destroy();
+    pipeline.destroy();
+    rejectAborted(signal.reason ?? new Error('Client disconnected'));
+  };
+  signal.addEventListener('abort', abortPipeline, {once: true});
+  try {
+    return await Promise.race([output, aborted]);
+  } finally {
+    signal.removeEventListener('abort', abortPipeline);
+  }
+}
+
+/**
  * Streams an image through sharp and writes the result to `outputPath`.
  * Pixel-area is validated from requested dimensions only.
  *
@@ -182,8 +213,10 @@ export async function transformImageToFile(params: {
   imageResize?: ImageResizeParams;
   format: ImageFormatEnum;
   outputPath: string;
+  signal?: AbortSignal;
 }): Promise<TransformedImageFileResult> {
   validateImageTransformDimensions(params.imageResize);
+  params.signal?.throwIfAborted();
 
   try {
     const pipeline = buildSharpPipeline(
@@ -191,7 +224,9 @@ export async function transformImageToFile(params: {
       params.imageResize,
       params.format
     );
-    const info = await pipeline.toFile(params.outputPath);
+    const info = await writeSharpOutput(pipeline, params);
+    // Encoding may have finished after the abort; don't publish the result.
+    params.signal?.throwIfAborted();
 
     return {
       format: params.format,
@@ -200,6 +235,7 @@ export async function transformImageToFile(params: {
       contentLength: info.size,
     };
   } catch (error) {
+    if (params.signal?.aborted) throw params.signal.reason ?? error;
     if (
       error instanceof ImageTransformValidationError ||
       error instanceof ImageNotProcessableError

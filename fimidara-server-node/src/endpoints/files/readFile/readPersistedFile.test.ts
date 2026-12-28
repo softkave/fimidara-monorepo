@@ -65,3 +65,41 @@ test('discards a partial range set and retries all ranges together', async () =>
   expect(result.streams[0]).toBe(first);
   expect(result.streams[1]).toBe(second);
 });
+test('does not fall back to another backend after an abort', async () => {
+  mounts.mockReturnValue(entries);
+  providers.b.readFile.mockClear();
+  const controller = new AbortController();
+  const first = Readable.from(['a']);
+  const second = Readable.from(['b']);
+  providers.a.readFile
+    .mockResolvedValueOnce({body: first})
+    .mockImplementationOnce(async () => {
+      controller.abort(new Error('Client disconnected'));
+      return {body: second};
+    });
+  await expect(
+    readPersistedFile(
+      file,
+      [
+        {start: 0, end: 0},
+        {start: 4, end: 4},
+      ],
+      controller.signal
+    )
+  ).rejects.toThrow('Client disconnected');
+  expect(first.destroyed).toBe(true);
+  expect(second.destroyed).toBe(true);
+  expect(providers.b.readFile).not.toHaveBeenCalled();
+});
+test('closes returned streams when the client disconnects', async () => {
+  mounts.mockReturnValue(entries);
+  const controller = new AbortController();
+  const body = Readable.from(['a']);
+  providers.a.readFile.mockResolvedValueOnce({body, size: 1});
+  await readPersistedFile(file, undefined, controller.signal);
+  expect(providers.a.readFile).toHaveBeenLastCalledWith(
+    expect.objectContaining({signal: controller.signal})
+  );
+  controller.abort(new Error('Client disconnected'));
+  expect(body.destroyed).toBe(true);
+});
