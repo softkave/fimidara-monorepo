@@ -19,39 +19,37 @@ import { kAppWorkspacePaths } from "@/lib/definitions/paths/workspace.ts";
 import { systemConstants } from "@/lib/definitions/system";
 import { useWorkspaceFoldersFetchHook } from "@/lib/hooks/fetchHooks";
 import {
-  uploadWorkspaceFile,
   useWorkspaceFolderAddMutationHook,
   useWorkspaceFolderUpdateMutationHook,
 } from "@/lib/hooks/mutationHooks";
 import { useFormHelpers } from "@/lib/hooks/useFormHelpers";
-import { useTransferProgressHandler } from "@/lib/hooks/useTransferProgress";
+import { useUploadBatch } from "./useUploadBatch";
 import { fileValidationParts } from "@/lib/validation/file";
 import { systemValidation } from "@/lib/validation/system";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMount } from "ahooks";
 import { Folder, stringifyFimidaraFolderpath } from "fimidara";
-import { compact, last } from "lodash-es";
+import { compact } from "lodash-es";
 import { CircleChevronRight } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { ChangeEventHandler, ReactNode, useMemo, useState } from "react";
+import { ReactNode, useMemo } from "react";
 import { useForm, UseFormReturn } from "react-hook-form";
 import { z } from "zod";
 import { FilesFormUploadProgress } from "./FilesFormUploadProgress";
 import { SelectedFilesForm, selectedFilesSchema } from "./SelectedFilesForm";
 import { SingleFileFormValue } from "./types";
 import {
-  debouncedReplaceBaseFolderName,
+  directoryEntryName,
   getFirstFoldername,
   getNewFileLocalId,
   normalizeFimidaraName,
-  replaceBaseFoldername,
 } from "./utils";
-import { newFileValidationSchema } from "./validation";
+import { uploadEntries } from "./validation";
 
 const folderValidation = z.object({
   name: fileValidationParts.filename.min(1),
   description: systemValidation.description.nullable().optional(),
-  files: z.array(newFileValidationSchema).optional(),
+  files: uploadEntries.optional(),
 });
 
 export interface FolderFormValues {
@@ -105,10 +103,6 @@ export default function FolderForm(props: FolderFormProps) {
     },
   });
 
-  const progressHandlerHook = useTransferProgressHandler();
-  const [uploading, setUploading] = useState(false);
-  const [uploadError, setUploadError] = useState<unknown>();
-
   // We don't need to clear files state for folder/root because uploaded files
   // mutate the list and add themselves
   const { clearFetchState } = useWorkspaceFoldersFetchHook({
@@ -131,64 +125,29 @@ export default function FolderForm(props: FolderFormProps) {
     defaultValues: folder ? getFolderFormInputFromFolder(folder) : { name: "" },
   });
 
+  const batch = useUploadBatch({
+    workspaceId,
+    getRows: () => form.getValues("files") ?? [],
+    getPath: (entry) =>
+      addRootnameToPath(
+        compact([parentPath, form.getValues("name"), entry.name]).join(
+          folderConstants.nameSeparator
+        ),
+        workspaceRootname
+      ),
+    onSuccess(index, id) {
+      form.setValue(`files.${index}.resourceId`, id);
+    },
+  });
   const hookLoading =
-    uploading || createHook.loading || updateHook.loading;
-  const hookError = uploadError || createHook.error || updateHook.error;
+    batch.uploading || createHook.loading || updateHook.loading;
+  const hookError = createHook.error || updateHook.error;
   useFormHelpers(form, { errors: hookError });
 
   const wFiles = form.watch("files");
   const wFoldername = form.watch("name");
-
-  const handleSubmitFile = async (
-    input: SingleFileFormValue,
-    index: number
-  ) => {
-    if (input.file) {
-      const filepath = addRootnameToPath(
-        compact([parentPath, wFoldername, input.name]).join(
-          folderConstants.nameSeparator
-        ),
-        workspaceRootname
-      );
-
-      const runUpload = async () => {
-        progressHandlerHook.resetForRetry(filepath, input.file!.size);
-        try {
-          const result = await uploadWorkspaceFile({
-            filepath,
-            // fileId: input.resourceId,
-            data: input.file!,
-            size: input.file!.size,
-            description: input.description || undefined,
-            mimetype: input.mimetype,
-            encoding: input.encoding,
-            clientMultipartId: input.file!.name,
-            afterPart: progressHandlerHook.getProgressHandler({
-              identifier: filepath,
-              totalSize: input.file!.size,
-            }),
-            resume: true,
-            firePartEventsForResumedParts: true,
-          });
-
-          progressHandlerHook.markComplete(filepath, {
-            fileId: result.file.resourceId,
-            workspaceId,
-            totalSize: input.file!.size,
-          });
-          form.setValue(`files.${index}.resourceId`, result.file.resourceId);
-          toast({ title: "File uploaded" });
-          return result;
-        } catch (e) {
-          progressHandlerHook.setOpError(filepath, e);
-          throw e;
-        }
-      };
-
-      progressHandlerHook.registerRetry(filepath, runUpload);
-      return await runUpload();
-    }
-  };
+  const rootLocked =
+    hookLoading || !!folder || !!wFiles?.some((row) => row.resourceId);
 
   const handleCreateFolder = (data: FolderFormValues) => {
     if (!folder) {
@@ -217,23 +176,10 @@ export default function FolderForm(props: FolderFormProps) {
   };
 
   const onSubmit = async (data: z.infer<typeof folderValidation>) => {
-    if (data.files) {
-      setUploading(true);
-      setUploadError(undefined);
-      try {
-        await Promise.all(
-          data.files.map((entry, index) => handleSubmitFile(entry, index))
-        );
-
-        if (data.description) {
-          await handleUpdateFolder(data);
-        }
-      } catch (e) {
-        setUploadError(e);
-        throw e;
-      } finally {
-        setUploading(false);
-      }
+    if (hookLoading) return;
+    if (data.files?.length) {
+      const complete = await batch.run(data.files);
+      if (complete && data.description) await handleUpdateFolder(data);
     } else if (folder) {
       await handleUpdateFolder(data);
     } else {
@@ -256,15 +202,6 @@ export default function FolderForm(props: FolderFormProps) {
     form.setValue("name", autofillName);
   };
 
-  const onUpdateFolderName: ChangeEventHandler<HTMLInputElement> = (evt) => {
-    const name = evt.target.value;
-    form.setValue("name", name);
-
-    if (name) {
-      debouncedReplaceBaseFolderName(wFiles || [], name);
-    }
-  };
-
   const nameNode = (
     <FormField
       control={form.control}
@@ -277,9 +214,8 @@ export default function FolderForm(props: FolderFormProps) {
               <div>
                 <Input
                   {...field}
-                  onChange={onUpdateFolderName}
                   placeholder="Enter folder name"
-                  disabled={hookLoading || !!folder}
+                  disabled={rootLocked}
                   maxLength={folderConstants.maxFolderNameLength}
                   autoComplete="off"
                 />
@@ -294,7 +230,7 @@ export default function FolderForm(props: FolderFormProps) {
                   }}
                   className="mt-1"
                 />
-                {autofillName && !folder && (
+                {autofillName && !rootLocked && (
                   <Button
                     type="button"
                     variant="link"
@@ -373,11 +309,7 @@ export default function FolderForm(props: FolderFormProps) {
                     file,
                     mimetype: file.type,
                     resourceId: undefined,
-                    name: normalizeFimidaraName(
-                      last(
-                        file.webkitRelativePath?.replace(/\\/g, "/").split("/")
-                      ) || file.name
-                    ),
+                    name: directoryEntryName(file),
                     __localId: getNewFileLocalId(),
                   })
                 );
@@ -394,7 +326,7 @@ export default function FolderForm(props: FolderFormProps) {
                   form.setValue("name", foldername);
                 }
 
-                form.setValue("files", files);
+                form.setValue("files", files, { shouldValidate: true });
               }}
             />
           </FormControl>
@@ -410,6 +342,7 @@ export default function FolderForm(props: FolderFormProps) {
     selectedFilesNode = (
       <div className="mb-4">
         <SelectedFilesForm
+          disabled={hookLoading}
           isDirectory
           workspaceId={workspaceId}
           form={
@@ -417,17 +350,6 @@ export default function FolderForm(props: FolderFormProps) {
               z.infer<typeof selectedFilesSchema>
             >
           }
-          beforeUpdateModifyName={(name) => {
-            if (wFoldername) {
-              const [{ name: updatedName }] = replaceBaseFoldername(
-                [{ name }],
-                wFoldername
-              );
-              return updatedName;
-            }
-
-            return name;
-          }}
         />
       </div>
     );
@@ -447,13 +369,14 @@ export default function FolderForm(props: FolderFormProps) {
           {selectFolderNode}
           {selectedFilesNode}
         </div>
+        {batch.summary && <p role="status">{batch.summary}</p>}
         <FilesFormUploadProgress
-          identifiers={progressHandlerHook.identifiers}
-          onDismiss={progressHandlerHook.clearProgress}
+          identifiers={batch.progress.identifiers}
+          onDismiss={batch.progress.clearProgress}
         />
         <div>
           <Button type="submit" loading={hookLoading} className="w-full">
-            Submit
+            {batch.failed ? "Retry pending uploads" : "Submit"}
           </Button>
         </div>
       </form>

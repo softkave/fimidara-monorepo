@@ -145,6 +145,7 @@ export function useTransferProgressHandler(inputIdentifiers: string[] = []) {
       identifier: string,
       meta: { fileId: string; workspaceId: string; totalSize?: number }
     ) => {
+      transferRetryFns.delete(identifier);
       useKvStore
         .getState()
         .setWithFn(

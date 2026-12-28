@@ -65,10 +65,14 @@ describe('runCompleteMultipartUploadJob', () => {
       }),
     ]);
 
+    const active = await kIjxSemantic.file().getOneById(file.resourceId);
+    assert.ok(active?.internalMultipartId);
     await runCompleteMultipartUploadJob({
       type: kJobType.completeMultipartUpload,
       params: {
         fileId: file.resourceId,
+        clientMultipartId,
+        internalMultipartId: active.internalMultipartId,
         parts: [{part: 1}, {part: 2}, {part: 3}],
         requestId: getNewId(),
       },

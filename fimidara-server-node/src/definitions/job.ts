@@ -147,6 +147,8 @@ export interface INewSignupsOnWaitlistJobMeta {
 }
 
 export interface CompleteMultipartUploadJobParams {
+  clientMultipartId: string;
+  internalMultipartId: string;
   fileId: string;
   // parts: CompleteMultipartUploadInputPart[];
   parts: string;
