@@ -8,7 +8,7 @@ import Link from "next/link";
 import { useAssertGetUser } from "../hooks/useAssertGetUser.tsx";
 import { DropdownItems, IDropdownItem } from "../ui/dropdown-items.tsx";
 import UserAvatar from "./user/UserAvatar";
-import SendFeedbackSheet from "./SendFeedbackSheet";
+import SendFeedbackSheet from "./SendFeedbackSheet.tsx";
 
 const kMenuKeys = {
   logout: "logout",
