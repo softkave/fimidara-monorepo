@@ -696,7 +696,7 @@ describe('handleAddFolderQueue', () => {
   );
 
   test.each([true, false])(
-    'handleAddFolderQueue, folders exist but agent without permission=%s',
+    'handleAddFolderQueue, existing folder error precedence, hasAccess=%s',
     async hasAccess => {
       const {userToken} = await insertUserForTest();
       const w1 = await insertWorkspaceForTest(userToken);
@@ -736,6 +736,7 @@ describe('handleAddFolderQueue', () => {
         item: {
           ...inputItem.item,
           folderpath: stringifyFolderpath(f2, w1.rawWorkspace.rootname),
+          throwIfFolderExists: true,
         },
       }));
 
@@ -772,8 +773,10 @@ describe('handleAddFolderQueue', () => {
         .filter(outputItem => outputItem.type !== kShardRunnerOutputType.ack)
         .forEach(outputItem => {
           if (hasAccess) {
-            assert.ok(outputItem.type === kShardRunnerOutputType.success);
-            expect(last(outputItem.item)!.resourceId).toEqual(f2.resourceId);
+            assert.ok(outputItem.type === kShardRunnerOutputType.error);
+            expect((outputItem.error as Error).name).toBe(
+              'ResourceExistsError'
+            );
           } else {
             assert.ok(outputItem.type === kShardRunnerOutputType.error);
             const error = new PermissionDeniedError();
