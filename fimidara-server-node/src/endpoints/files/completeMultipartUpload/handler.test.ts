@@ -9,6 +9,7 @@ import {
   insertWorkspaceForTest,
   mockExpressRequestWithAgentToken,
 } from '../../testHelpers/utils.js';
+import {multipartFileUpload} from '../uploadFile/testutils/testUploadFns.js';
 import {stringifyFilenamepath} from '../utils.js';
 import completeMultipartUpload from './handler.js';
 import {CompleteMultipartUploadEndpointParams} from './types.js';
@@ -24,8 +25,15 @@ afterAll(async () => {
 describe('completeMultipartUpload', () => {
   test('successfully completes multipart upload', async () => {
     const {userToken} = await insertUserForTest();
-    const {workspace} = await insertWorkspaceForTest(userToken);
-    const {file} = await insertFileForTest(userToken, workspace);
+    const {rawWorkspace: workspace} = await insertWorkspaceForTest(userToken);
+    const upload = await multipartFileUpload({
+      userToken,
+      workspace,
+      partLength: 2,
+      clientMultipartId: 'test-multipart-id',
+    });
+    await upload.startUpload();
+    const [{file}] = await upload.runAll();
 
     const reqData =
       RequestData.fromExpressRequest<CompleteMultipartUploadEndpointParams>(
@@ -37,6 +45,18 @@ describe('completeMultipartUpload', () => {
         }
       );
 
+    const stale =
+      RequestData.fromExpressRequest<CompleteMultipartUploadEndpointParams>(
+        mockExpressRequestWithAgentToken(userToken),
+        {
+          fileId: file.resourceId,
+          parts: [{part: 1}],
+          clientMultipartId: 'wrong-session',
+        }
+      );
+    await expect(completeMultipartUpload(stale)).rejects.toMatchObject({
+      statusCode: 409,
+    });
     const result = await completeMultipartUpload(reqData);
     assertEndpointResultOk(result);
     expect(result.file).toBeDefined();

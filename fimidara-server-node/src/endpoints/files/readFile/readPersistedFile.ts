@@ -12,8 +12,9 @@ import {
   initBackendProvidersForMounts,
   resolveMountsForFolder,
 } from '../../fileBackends/mountUtils.js';
+import {FileReadFailedError} from '../errors.js';
 import {stringifyFilenamepath} from '../utils.js';
-import {Range} from './utils.js';
+import {Range, stopStreamsOnAbort} from './utils.js';
 
 interface ViableBackend {
   entry: Awaited<ReturnType<typeof getResolvedMountEntries>>[0];
@@ -63,18 +64,15 @@ export type ReadPersistedFileResult = {
 /** Read file bytes from the first viable backend (full file or ranges). */
 export async function readPersistedFile(
   file: File,
-  ranges?: Range[]
+  ranges?: Range[],
+  signal?: AbortSignal
 ): Promise<ReadPersistedFileResult> {
+  signal?.throwIfAborted();
   const viableBackends = await getViableBackends(file);
-
-  if (viableBackends.length === 0) {
-    return {
-      streams: [],
-      size: 0,
-    };
-  }
+  signal?.throwIfAborted();
 
   for (const {entry, mount, backend} of viableBackends) {
+    const streams: Readable[] = [];
     try {
       const filepath = stringifyFilenamepath({
         namepath: entry.backendNamepath,
@@ -86,40 +84,34 @@ export async function readPersistedFile(
         workspaceId: file.workspaceId,
         fileId: entry.forId,
         mount,
+        signal,
       } satisfies Partial<FilePersistenceGetFileParams>;
 
       if (ranges && ranges.length > 0) {
-        const streams: Readable[] = [];
         for (const range of ranges) {
+          signal?.throwIfAborted();
           const persistedFile = await backend.readFile({
             ...readFileParams,
             rangeStart: range.start,
             rangeEnd: range.end,
           });
-
-          if (persistedFile?.body) {
-            streams.push(persistedFile.body);
-          }
+          if (!persistedFile?.body) throw new FileReadFailedError();
+          streams.push(persistedFile.body);
         }
-
-        if (streams.length > 0) {
-          return {
-            streams,
-            size: file.size,
-            ranges,
-          };
-        }
-      } else {
-        const persistedFile = await backend.readFile(readFileParams);
-
-        if (persistedFile?.body) {
-          return {
-            streams: [persistedFile.body],
-            size: persistedFile.size,
-          };
-        }
+        signal?.throwIfAborted();
+        stopStreamsOnAbort(streams, signal);
+        return {streams, size: file.size, ranges};
       }
+
+      const persistedFile = await backend.readFile(readFileParams);
+      if (!persistedFile?.body) throw new FileReadFailedError();
+      streams.push(persistedFile.body);
+      signal?.throwIfAborted();
+      stopStreamsOnAbort(streams, signal);
+      return {streams, size: persistedFile.size};
     } catch (error) {
+      for (const stream of streams) stream.destroy();
+      if (signal?.aborted) throw signal.reason ?? error;
       kIjxUtils.logger().error({
         message: 'Error reading persisted file',
         reason: error,
@@ -130,8 +122,5 @@ export async function readPersistedFile(
     }
   }
 
-  return {
-    streams: [],
-    size: 0,
-  };
+  throw new FileReadFailedError();
 }

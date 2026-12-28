@@ -14,21 +14,24 @@ export interface IRequestContructorParams<T = any> {
   incomingTokenData?: BaseTokenData | null;
   agent?: SessionAgent | null;
   user?: User | null;
+  abortSignal?: AbortSignal;
 }
 
 export default class RequestData<T = any> {
   static fromExpressRequest(req: IServerRequest): RequestData<{}>;
   static fromExpressRequest<DataType = any>(
     req: IServerRequest,
-    data: DataType
+    data: DataType,
+    abortSignal?: AbortSignal
   ): RequestData<DataType>;
   static fromExpressRequest<DataType = any>(
-    ...args: [IServerRequest] | [IServerRequest, DataType]
+    ...args: [IServerRequest] | [IServerRequest, DataType, AbortSignal?]
   ): RequestData<DataType> {
-    const [req, data] = args;
+    const [req, data, abortSignal] = args;
     const requestData = new RequestData({
       req,
       data,
+      abortSignal,
       incomingTokenData: req.auth,
     });
 
@@ -42,6 +45,7 @@ export default class RequestData<T = any> {
       incomingTokenData: from.incomingTokenData,
       agent: from.agent,
       user: from.user,
+      abortSignal: from.abortSignal,
     });
   }
 
@@ -52,6 +56,7 @@ export default class RequestData<T = any> {
       incomingTokenData: from.incomingTokenData,
       agent: from.agent,
       user: from.user,
+      abortSignal: from.abortSignal,
     });
   }
 
@@ -61,6 +66,7 @@ export default class RequestData<T = any> {
   incomingTokenData?: BaseTokenData | null;
   user?: User | null;
   agent?: SessionAgent | null;
+  abortSignal?: AbortSignal;
 
   constructor(arg?: IRequestContructorParams<T>) {
     this.requestId = getNewIdForResource(kFimidaraResourceType.EndpointRequest);
@@ -71,6 +77,7 @@ export default class RequestData<T = any> {
     this.incomingTokenData = arg.incomingTokenData;
     this.agent = arg.agent;
     this.user = arg.user;
+    this.abortSignal = arg.abortSignal;
   }
 
   getIp() {

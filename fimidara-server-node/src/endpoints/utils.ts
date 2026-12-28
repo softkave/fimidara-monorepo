@@ -88,12 +88,23 @@ export const wrapEndpointREST = <EndpointType extends Endpoint>(
   cleanup?: ExportedHttpEndpoint_Cleanup | Array<ExportedHttpEndpoint_Cleanup>
 ): ((req: Request, res: Response) => unknown) => {
   return async (req: Request, res: Response) => {
+    const abortController = new AbortController();
+    const abortOnDisconnect = () => {
+      if (!res.writableFinished && !abortController.signal.aborted) {
+        abortController.abort(new Error('Client disconnected'));
+      }
+    };
+    req.once('aborted', abortOnDisconnect);
+    res.once('close', abortOnDisconnect);
+    // The client may have gone away during earlier middleware.
+    if (res.destroyed) abortOnDisconnect();
     await kIjxUtils.asyncLocalStorage().run(async () => {
       try {
         const data = await (getData ? getData(req) : req.body);
         const reqData = RequestData.fromExpressRequest(
           req as unknown as IServerRequest,
-          data
+          data,
+          abortController.signal
         );
 
         const result = await endpoint(reqData);
@@ -103,6 +114,15 @@ export const wrapEndpointREST = <EndpointType extends Endpoint>(
           res.status(kEndpointConstants.httpStatusCode.ok).json(result ?? {});
         }
       } catch (error: unknown) {
+        const {signal} = abortController;
+        if (
+          signal.aborted &&
+          (error === signal.reason ||
+            (error as NodeJS.ErrnoException)?.code ===
+              'ERR_STREAM_PREMATURE_CLOSE')
+        ) {
+          return;
+        }
         try {
           kIjxUtils.logger().error({
             message: 'Error in endpoint',
@@ -137,6 +157,8 @@ export const wrapEndpointREST = <EndpointType extends Endpoint>(
           res.end();
         }
       } finally {
+        req.off('aborted', abortOnDisconnect);
+        res.off('close', abortOnDisconnect);
         toCompactArray(cleanup).forEach(fn =>
           kIjxUtils.promises().callAndForget(() => fn(req, res))
         );

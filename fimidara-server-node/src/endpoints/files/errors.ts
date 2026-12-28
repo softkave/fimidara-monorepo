@@ -74,3 +74,9 @@ export class ImageTransformValidationError extends OperationError {
     );
   }
 }
+
+export class FileReadFailedError extends OperationError {
+  name = 'FileReadFailedError';
+  statusCode = kEndpointConstants.httpStatusCode.serverError;
+  message = 'File content could not be read from storage.';
+}

@@ -1,4 +1,3 @@
-import {Readable} from 'stream';
 import {incrementBandwidthOutUsageRecord} from '../../../contexts/usage/usageFns.js';
 import {File, ImageFormatEnum} from '../../../definitions/file.js';
 import {kFimidaraPermissionActions} from '../../../definitions/permissionItem.js';
@@ -13,6 +12,7 @@ import {
 } from './imageTransform.js';
 import {readPersistedFile} from './readPersistedFile.js';
 import {ImageResizeParams, ReadFileEndpointResult} from './types.js';
+import {stopStreamsOnAbort} from './utils.js';
 
 export function hasImageTransformRequest(params: {
   imageResize?: ImageResizeParams;
@@ -51,7 +51,9 @@ export async function readTransformedImage(params: {
   etag: string;
   imageResize?: ImageResizeParams;
   imageFormat?: ImageFormatEnum;
+  signal?: AbortSignal;
 }): Promise<ReadFileEndpointResult> {
+  params.signal?.throwIfAborted();
   const isImageResizeEmpty = isObjectFieldsEmpty(params.imageResize ?? {});
   const canonical = buildCanonicalTransformParams({
     imageResize: params.imageResize,
@@ -64,25 +66,32 @@ export async function readTransformedImage(params: {
     lastUpdatedAt: params.lastModified,
     transform: canonical,
     imageResize: isImageResizeEmpty ? undefined : params.imageResize,
-    loadOriginal: async () => {
+    signal: params.signal,
+    loadOriginal: async signal => {
       const persistedFileResult = await readPersistedFile(
         params.file,
-        undefined
+        undefined,
+        signal
       );
-      if (persistedFileResult.streams.length === 0) {
-        throw new ImageNotProcessableError('Could not read source file.');
-      }
       return persistedFileResult.streams[0];
     },
   });
+  stopStreamsOnAbort([transformed.stream], params.signal);
 
-  await incrementBandwidthOutUsageRecord({
-    agent: params.agent,
-    file: params.file,
-    requestId: params.requestId,
-    action: kFimidaraPermissionActions.readFile,
-    usage: transformed.contentLength,
-  });
+  try {
+    params.signal?.throwIfAborted();
+    await incrementBandwidthOutUsageRecord({
+      agent: params.agent,
+      file: params.file,
+      requestId: params.requestId,
+      action: kFimidaraPermissionActions.readFile,
+      usage: transformed.contentLength,
+    });
+    params.signal?.throwIfAborted();
+  } catch (error) {
+    transformed.stream.destroy();
+    throw error;
+  }
 
   return {
     contentLength: transformed.contentLength,
@@ -103,7 +112,9 @@ export async function readRawFile(params: {
   lastModified: number;
   etag: string;
   ranges?: Array<{start: number; end: number}>;
+  signal?: AbortSignal;
 }): Promise<ReadFileEndpointResult> {
+  params.signal?.throwIfAborted();
   await incrementBandwidthOutUsageRecord({
     agent: params.agent,
     file: params.file,
@@ -113,14 +124,15 @@ export async function readRawFile(params: {
 
   const persistedFileResult = await readPersistedFile(
     params.file,
-    params.ranges
+    params.ranges,
+    params.signal
   );
   const streams = persistedFileResult.streams;
   const isMultipart = params.ranges ? streams.length > 1 : undefined;
 
   return {
     mimetype: params.file.mimetype ?? 'application/octet-stream',
-    stream: isMultipart ? streams : streams[0] ?? Readable.from([]),
+    stream: isMultipart ? streams : streams[0],
     contentLength: persistedFileResult.size,
     name: params.file.name,
     ext: params.file.ext,
