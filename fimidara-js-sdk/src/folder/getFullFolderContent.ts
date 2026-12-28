@@ -2,7 +2,7 @@ import {
   FimidaraEndpoints,
   FoldersEndpoints,
 } from '../endpoints/publicEndpoints.js';
-import {File, Folder} from '../endpoints/publicTypes.js';
+import {EndpointResultNote, File, Folder} from '../endpoints/publicTypes.js';
 
 /**
  * Retrieves all files and folders from a specified folder by paginating through
@@ -14,7 +14,7 @@ import {File, Folder} from '../endpoints/publicTypes.js';
  *
  * @param fimidara - The fimidara SDK instance with authenticated endpoints
  * @param listParams - Parameters for listing folder content (folderId,
- * workspaceId, etc.)
+ * pageSize, etc.). An explicit page selects the zero-based starting page.
  * @returns Promise resolving to an object containing all files and folders in
  * the specified folder
  *
@@ -33,24 +33,22 @@ export async function getFullFolderContent(
     InstanceType<typeof FoldersEndpoints>['listFolderContent']
   >[0]
 ) {
-  let files: File[] = [];
-  let folders: Folder[] = [];
-  let pageFiles: File[] | undefined;
-  let pageFolders: Folder[] | undefined;
-  let page = 0;
+  const files: File[] = [];
+  const folders: Folder[] = [];
+  const notes: EndpointResultNote[] = [];
+  let page = listParams?.page ?? 0;
 
-  do {
+  while (true) {
     const response = await fimidara.folders.listFolderContent({
-      page,
       ...listParams,
+      page,
     });
-
-    pageFiles = response.files;
-    pageFolders = response.folders;
-    files = files.concat(pageFiles);
-    folders = folders.concat(pageFolders);
+    files.push(...response.files);
+    folders.push(...response.folders);
+    if (response.notes) notes.push(...response.notes);
+    if (!response.files.length && !response.folders.length) break;
     page++;
-  } while (pageFiles?.length || pageFolders?.length);
+  }
 
-  return {files, folders};
+  return {files, folders, notes};
 }

@@ -1,3 +1,5 @@
+import {assertActiveUpload} from '../completeMultipartUpload/session.js';
+import {InvalidRequestError} from '../../errors.js';
 import {isString} from 'lodash-es';
 import {FilePersistenceProvider} from '../../../contexts/file/types.js';
 import {kIjxSemantic, kIjxUtils} from '../../../contexts/ijx/injectables.js';
@@ -55,6 +57,7 @@ export async function handleLastMultipartUpload(params: {
   primaryBackend: FilePersistenceProvider;
   primaryMount: FileBackendMount;
   mountFilepath: string;
+  signal: AbortSignal;
   partNumsToUse: Array<{part: number}>;
   requestId: string;
 }) {
@@ -74,6 +77,23 @@ export async function handleLastMultipartUpload(params: {
     part: partNumsToUse.map(p => p.part),
   });
 
+  const expected = new Set(partNumsToUse.map(p => p.part));
+  if (
+    !expected.size ||
+    expected.size !== partNumsToUse.length ||
+    parts.length !== expected.size ||
+    parts.some(
+      part => part.fileId !== file.resourceId || !expected.delete(part.part)
+    )
+  ) {
+    throw new InvalidRequestError(
+      'Requested upload parts are missing or duplicated.'
+    );
+  }
+  parts.sort((a, b) => a.part - b.part);
+  const current = await kIjxSemantic.file().getOneById(file.resourceId);
+  assertActiveUpload(current, file.clientMultipartId, file.internalMultipartId);
+  params.signal.throwIfAborted();
   const pMountData = await primaryBackend.completeMultipartUpload({
     parts,
     filepath: mountFilepath,
@@ -83,6 +103,7 @@ export async function handleLastMultipartUpload(params: {
     workspaceId: file.workspaceId,
   });
 
+  params.signal.throwIfAborted();
   const size = parts.reduce((acc, part) => acc + part.size, 0);
 
   await completeFileUpload({

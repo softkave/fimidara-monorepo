@@ -17,26 +17,20 @@ import { cn } from "@/components/utils.ts";
 import { StyleableComponentProps } from "@/components/utils/styling/types";
 import { folderConstants } from "@/lib/definitions/folder.ts";
 import { systemConstants } from "@/lib/definitions/system";
-import { values } from "lodash-es";
 import { FileUp } from "lucide-react";
 import prettyBytes from "pretty-bytes";
 import { UseFormReturn } from "react-hook-form";
 import { pathExtension } from "softkave-js-utils";
 import { z } from "zod";
-import { SingleFileFormValue } from "./types";
-import {
-  getFirstFoldername,
-  normalizeFimidaraName,
-  replaceBaseFoldername,
-} from "./utils";
+import { normalizeFimidaraName, replacementFields } from "./utils";
 import { fileFormValidationSchema } from "./validation.ts";
 
 export interface SingleFileFormProps extends StyleableComponentProps {
+  disabled?: boolean;
   isDirectory?: boolean;
   index: number;
   form: UseFormReturn<z.infer<typeof fileFormValidationSchema>>;
   isExistingFile: boolean;
-  beforeUpdateModifyName?: (name: string) => string;
 }
 
 const kFileMessages = {
@@ -60,29 +54,17 @@ const kFileMessages = {
 } as const;
 
 export function SingleFileForm(props: SingleFileFormProps) {
-  const {
-    form,
-    index,
-    style,
-    className,
-    isDirectory,
-    isExistingFile,
-    beforeUpdateModifyName,
-  } = props;
+  const { form, index, style, className, isDirectory, isExistingFile } = props;
   const messages = kFileMessages;
   const wFiles = form.watch("files");
 
   const entry = wFiles[index];
   const selectedFileName = entry?.file?.name;
-  const normalizedSelectedFileName = selectedFileName
-    ? (() => {
-        const normalized = normalizeFimidaraName(selectedFileName);
-        if (!normalized) {
-          return undefined;
-        }
-        return beforeUpdateModifyName?.(normalized) || normalized;
-      })()
-    : undefined;
+  const normalizedSelectedFileName =
+    selectedFileName && !isExistingFile
+      ? entry.name.slice(0, entry.name.lastIndexOf("/") + 1) +
+        normalizeFimidaraName(selectedFileName)
+      : undefined;
   const nameNode = (
     <FormField
       control={form.control}
@@ -90,47 +72,55 @@ export function SingleFileForm(props: SingleFileFormProps) {
       render={({ field }) => {
         return (
           <FormItem>
-            <FormLabel required>{messages.nameLabel}</FormLabel>
+            <FormLabel required>
+              {isDirectory ? "Relative path" : messages.nameLabel}
+            </FormLabel>
             <FormControl>
               <div>
                 <Input
                   {...field}
-                  maxLength={folderConstants.maxFolderNameLength}
+                  maxLength={
+                    isDirectory
+                      ? undefined
+                      : folderConstants.maxFolderNameLength
+                  }
                   placeholder={messages.namePlaceholder}
                   disabled={field.disabled || isExistingFile}
                   autoComplete="off"
                   onChange={(evt) => {
-                    const value = evt.target.value;
-                    const name = beforeUpdateModifyName?.(value) || value;
-                    form.setValue(`files.${index}.name`, name);
+                    field.onChange(evt);
+                    void form.trigger("files");
                   }}
                 />
-                <InputCounter
-                  count={field.value?.length ?? 0}
-                  maxCount={folderConstants.maxFolderNameLength}
-                  onTruncate={() => {
-                    const extName = pathExtension({ input: field.value });
-                    const truncatedName =
-                      field.value?.slice(
-                        /** start */ 0,
-                        folderConstants.maxFolderNameLength -
-                          extName.length -
-                          /** dot */ 1
-                      ) +
-                      /** extension dot */ "." +
-                      extName;
+                {!isDirectory && !isExistingFile && (
+                  <InputCounter
+                    count={field.value?.length ?? 0}
+                    maxCount={folderConstants.maxFolderNameLength}
+                    onTruncate={() => {
+                      const extName = pathExtension({ input: field.value });
+                      const truncatedName =
+                        field.value?.slice(
+                          /** start */ 0,
+                          folderConstants.maxFolderNameLength -
+                            extName.length -
+                            /** dot */ 1
+                        ) +
+                        /** extension dot */ "." +
+                        extName;
 
-                    form.setValue(`files.${index}.name`, truncatedName);
-                  }}
-                  className="mt-1"
-                />
+                      form.setValue(`files.${index}.name`, truncatedName);
+                    }}
+                    className="mt-1"
+                  />
+                )}
                 {normalizedSelectedFileName && (
                   <Button
                     variant="link"
                     onClick={() => {
                       form.setValue(
                         `files.${index}.name`,
-                        normalizedSelectedFileName
+                        normalizedSelectedFileName,
+                        { shouldValidate: true }
                       );
                     }}
                     type="button"
@@ -191,35 +181,13 @@ export function SingleFileForm(props: SingleFileFormProps) {
         <FormItem>
           <FormControl>
             <SingleFileUpload
-              disabled={field.disabled}
+              disabled={props.disabled || field.disabled}
               value={field.value ? [field.value] : []}
               onFileSelect={(uploadFile: UploadFile) => {
-                const existingBaseFoldername =
-                  isDirectory && values?.name
-                    ? getFirstFoldername([values.name])
-                    : undefined;
-                const name = isExistingFile
-                  ? values.name
-                  : normalizeFimidaraName(
-                      isDirectory
-                        ? uploadFile.webkitRelativePath || uploadFile.name
-                        : uploadFile.name
-                    );
-
-                type ValuesType = [
-                  Partial<SingleFileFormValue> &
-                    Pick<SingleFileFormValue, "name">
-                ];
-                let newValues: ValuesType = [{ file: uploadFile, name }];
-
-                if (existingBaseFoldername) {
-                  newValues = replaceBaseFoldername(
-                    newValues,
-                    existingBaseFoldername
-                  ) as ValuesType;
-                }
-
-                form.setValue(`files.${index}.file`, newValues[0]);
+                const fields = replacementFields(uploadFile);
+                field.onChange(fields.file);
+                form.setValue(`files.${index}.mimetype`, fields.mimetype);
+                form.setValue(`files.${index}.encoding`, fields.encoding);
               }}
               showFileList={false}
               showUploadButton={true}
@@ -227,7 +195,7 @@ export function SingleFileForm(props: SingleFileFormProps) {
               <div className="space-x-4">
                 <Button
                   title={
-                    field.value
+                    isExistingFile || field.value
                       ? messages.existingFileButtonTitle
                       : messages.newFileButtonTitle
                   }
@@ -237,7 +205,7 @@ export function SingleFileForm(props: SingleFileFormProps) {
                   <div className="space-x-2 flex items-center">
                     <FileUp className="h-4 w-4" />
                     <span>
-                      {field.value
+                      {isExistingFile || field.value
                         ? messages.existingFileButtonTitle
                         : messages.newFileButtonTitle}
                     </span>
@@ -260,10 +228,14 @@ export function SingleFileForm(props: SingleFileFormProps) {
   // TODO: should "uploading files progress" below open the progress drawer on
   // click?
   return (
-    <div className={cn(className, "space-y-8")} style={style}>
+    <fieldset
+      disabled={props.disabled}
+      className={cn(className, "space-y-8 min-w-0")}
+      style={style}
+    >
       {nameNode}
       {descriptionNode}
       {selectFileNode}
-    </div>
+    </fieldset>
   );
 }

@@ -21,10 +21,16 @@ export async function copyFolderFiles(
   dirContent: Awaited<ReturnType<typeof getNodeDirContent>>,
   pageSize = 20
 ) {
-  const {files} = await getFullFolderContent(getFimidara(opts), {
+  const {files, notes} = await getFullFolderContent(getFimidara(opts), {
     folderpath: fimidarapath,
     contentType: 'file',
   });
+
+  if (notes.some(note => note.code === 'mountsNotCompletelyIngested')) {
+    throw new Error(
+      `Incomplete remote listing for ${fimidarapath}. Retry sync after mount ingestion finishes.`
+    );
+  }
 
   const {
     newExternalFileList,
@@ -89,7 +95,7 @@ export async function copyFolderFiles(
           const filename = stringifyFimidaraFilename(ff);
           const efpath = path.join(localpath, filename);
           const ffpath = path.posix.join(fimidarapath, filename);
-          await copyToLocalFile(ffpath, efpath, opts);
+          await copyToLocalFile(ffpath, efpath, opts, ff);
         })
       );
     }

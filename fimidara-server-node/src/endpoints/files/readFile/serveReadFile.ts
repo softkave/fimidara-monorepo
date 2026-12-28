@@ -1,4 +1,3 @@
-import {Readable} from 'stream';
 import {incrementBandwidthOutUsageRecord} from '../../../contexts/usage/usageFns.js';
 import {File, ImageFormatEnum} from '../../../definitions/file.js';
 import {kFimidaraPermissionActions} from '../../../definitions/permissionItem.js';
@@ -69,9 +68,6 @@ export async function readTransformedImage(params: {
         params.file,
         undefined
       );
-      if (persistedFileResult.streams.length === 0) {
-        throw new ImageNotProcessableError('Could not read source file.');
-      }
       return persistedFileResult.streams[0];
     },
   });
@@ -120,7 +116,7 @@ export async function readRawFile(params: {
 
   return {
     mimetype: params.file.mimetype ?? 'application/octet-stream',
-    stream: isMultipart ? streams : streams[0] ?? Readable.from([]),
+    stream: isMultipart ? streams : streams[0],
     contentLength: persistedFileResult.size,
     name: params.file.name,
     ext: params.file.ext,
